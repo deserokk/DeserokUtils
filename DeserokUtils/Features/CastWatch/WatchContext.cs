@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
+
 namespace DeserokUtils.Features.CastWatch;
 
 internal enum TargetFilter {
@@ -27,7 +29,7 @@ internal sealed class WatchContext {
 	public IReadOnlyDictionary<int, (ulong Id, string Name)> Party { get; init; }
 		= new Dictionary<int, (ulong, string)>();
 
-	public static WatchContext Capture() {
+	public static unsafe WatchContext Capture() {
 		var party = new Dictionary<int, (ulong, string)>();
 		for (int i = 0; i < Plugin.Party.Length; i++) {
 			var member = Plugin.Party[i];
@@ -37,13 +39,27 @@ internal sealed class WatchContext {
 			party[i + 1] = (member.GameObject?.GameObjectId ?? member.ContentId, member.Name.TextValue);
 		}
 
-		var mo = Plugin.Targets.MouseOverTarget;
+		ulong moId = 0;
+		string moName = string.Empty;
+		var pronoun = PronounModule.Instance();
+		if (pronoun is not null) {
+			var resolvedMo = pronoun->ResolvePlaceholder("<mo>", 0, 0, false);
+			if (resolvedMo is not null) {
+				moId = resolvedMo->GetGameObjectId();
+				moName = resolvedMo->NameString;
+			}
+		}
+		if (moId == 0 && Plugin.Targets.MouseOverTarget is { } worldMo) {
+			moId = worldMo.GameObjectId;
+			moName = worldMo.Name.TextValue;
+		}
+
 		var tgt = Plugin.Targets.Target;
 		var foc = Plugin.Targets.FocusTarget;
 
 		return new WatchContext {
-			MouseOverId = mo?.GameObjectId ?? 0,
-			MouseOverName = mo?.Name.TextValue ?? string.Empty,
+			MouseOverId = moId,
+			MouseOverName = moName,
 			TargetId = tgt?.GameObjectId ?? 0,
 			TargetName = tgt?.Name.TextValue ?? string.Empty,
 			FocusId = foc?.GameObjectId ?? 0,

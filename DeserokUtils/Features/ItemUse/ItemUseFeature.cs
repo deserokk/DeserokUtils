@@ -69,7 +69,7 @@ internal sealed unsafe class ItemUseFeature: IDisposable {
 			return false;
 		}
 
-		return manager->UseAction(ActionType.Item, useId, targetId, FromAnywhere, ActionManager.UseActionMode.None, 0, null);
+		return manager->UseAction(ActionType.Item, useId, targetId, FromAnywhere, ActionManager.UseActionMode.Queue, 0, null);
 	}
 
 	public static string Reason(uint status) {
@@ -192,9 +192,9 @@ internal sealed unsafe class ItemUseFeature: IDisposable {
 
 		ImGui.Spacing();
 		ImGui.TextWrapped(
-			"Wrap it in /ifmo to get the chain: /ifmo /item \"Phoenix Down\" {mo|t} checks whether the "
+			"Wrap it in /ifmo to get the chain: /ifmo /dsuitem \"Phoenix Down\" {mo|t} checks whether the "
 			+ "item would actually work on your mouseover, falls back to your target if it would not, "
-			+ "and sends exactly one attempt.");
+			+ "and sends nothing if neither target is valid.");
 
 		ImGui.Spacing();
 		ImGui.TextWrapped(

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 using Dalamud.Hooking;
 
@@ -22,10 +23,15 @@ internal sealed unsafe class ActionWatcher: IDisposable {
 
 	public static readonly TimeSpan Expiry = TimeSpan.FromSeconds(10);
 
+	private static readonly TimeSpan MashGrace = TimeSpan.FromSeconds(2);
+
+	private readonly HashSet<uint> watchedIds = new();
+
 	public bool Armed { get; private set; }
 	public uint WatchedId { get; private set; }
 	public string WatchedName { get; private set; } = string.Empty;
 	public bool Fired { get; private set; }
+	private DateTime firedAt = DateTime.MinValue;
 
 	public ActionType WatchedType { get; private set; } = ActionType.Action;
 
@@ -62,18 +68,31 @@ internal sealed unsafe class ActionWatcher: IDisposable {
 	}
 
 	internal bool MatchesWatch(ActionType actionType, uint actionId, out uint adjusted, out uint watchedAdjusted) {
-
 		adjusted = actionType == ActionType.Action
 			? ActionManager.Instance()->GetAdjustedActionId(actionId)
 			: NormalizeItemId(actionId);
+		watchedAdjusted = this.WatchedId;
 
-		watchedAdjusted = this.WatchedType == ActionType.Action && this.WatchedId != 0
-			? ActionManager.Instance()->GetAdjustedActionId(this.WatchedId)
-			: this.WatchedId;
+		if (actionType != this.WatchedType || this.watchedIds.Count == 0)
+			return false;
 
-		return actionType == this.WatchedType
-			&& (actionId == this.WatchedId || adjusted == this.WatchedId
-				|| actionId == watchedAdjusted || adjusted == watchedAdjusted);
+		if (this.watchedIds.Contains(actionId) || this.watchedIds.Contains(adjusted))
+			return true;
+
+		if (this.WatchedType == ActionType.Action) {
+			var manager = ActionManager.Instance();
+			if (manager is not null) {
+				foreach (var id in this.watchedIds) {
+					uint adj = manager->GetAdjustedActionId(id);
+					if (adj == actionId || adj == adjusted) {
+						watchedAdjusted = adj;
+						return true;
+					}
+				}
+			}
+		}
+
+		return false;
 	}
 
 	private bool Detour(
@@ -85,6 +104,12 @@ internal sealed unsafe class ActionWatcher: IDisposable {
 		ActionManager.UseActionMode mode,
 		uint comboRouteId,
 		bool* outOptAreaTargeted) {
+
+		bool itemTargetValid = true;
+		if (this.ArmIsLive && actionType == ActionType.Item && this.WatchedType == ActionType.Item) {
+			uint preStatus = actionManager->GetActionStatus(actionType, actionId, targetId, false, false, null);
+			itemTargetValid = preStatus == 0;
+		}
 
 		bool result = this.hook!.Original(actionManager, actionType, actionId, targetId, extraParam, mode, comboRouteId, outOptAreaTargeted);
 
@@ -114,11 +139,11 @@ internal sealed unsafe class ActionWatcher: IDisposable {
 					this.SawAttempt = true;
 					this.Attempts++;
 
-					if (result && !this.Fired) {
+					if (result && itemTargetValid && !this.Fired) {
 						bool allowed = this.Context?.Passes(this.Filter, targetId, selfId) ?? true;
 						if (allowed) {
-
 							this.Fired = true;
+							this.firedAt = DateTime.UtcNow;
 							this.FiredTargetId = targetId;
 						}
 						else {
@@ -145,16 +170,33 @@ internal sealed unsafe class ActionWatcher: IDisposable {
 
 	public static uint NormalizeItemId(uint id) => id >= 1_000_000 ? id - 1_000_000 : id;
 
-	public void Arm(uint id, string name, ActionType type, WatchContext context, TargetFilter filter) {
+	public void Arm(IReadOnlyCollection<uint> ids, string name, ActionType type, WatchContext context, TargetFilter filter) {
+
+		if (this.ArmIsLive && this.Fired
+		    && this.WatchedType == type
+		    && string.Equals(this.WatchedName, name, StringComparison.OrdinalIgnoreCase)
+		    && DateTime.UtcNow - this.firedAt < MashGrace) {
+			this.armedAt = DateTime.UtcNow;
+			this.hook?.Enable();
+			return;
+		}
+
+		this.watchedIds.Clear();
+		uint primary = 0;
+		foreach (var id in ids) {
+			this.watchedIds.Add(id);
+			if (primary == 0) primary = id;
+		}
+
 		this.WatchedType = type;
 		this.Filter = filter;
 		this.FilteredOut = 0;
 		this.Context = context;
-
 		this.Armed = true;
-		this.WatchedId = id;
+		this.WatchedId = primary;
 		this.WatchedName = name;
 		this.Fired = false;
+		this.firedAt = DateTime.MinValue;
 		this.SawAttempt = false;
 		this.LastResult = false;
 		this.Attempts = 0;
@@ -169,7 +211,9 @@ internal sealed unsafe class ActionWatcher: IDisposable {
 
 		this.hook?.Disable();
 
+		this.watchedIds.Clear();
 		this.Fired = false;
+		this.firedAt = DateTime.MinValue;
 		this.SawAttempt = false;
 		this.LastResult = false;
 		this.Attempts = 0;
