@@ -20,31 +20,39 @@ internal enum ActivationStep {
 }
 
 internal sealed unsafe class FcActionActivator {
-
 	private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(8);
-
-	private const int SettleTicks = 30;
+	private static readonly TimeSpan UiSettle = TimeSpan.FromMilliseconds(180);
+	private static readonly TimeSpan StatusPollInterval = TimeSpan.FromMilliseconds(120);
+	private static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(3.5);
 
 	public ActivationStep Step { get; private set; } = ActivationStep.Idle;
 	public string WantedAction { get; private set; } = string.Empty;
 	public string FailureReason { get; private set; } = string.Empty;
 
 	private readonly Queue<string> queue = new();
+	private readonly HashSet<string> activeScratch = new();
 
 	public List<string> Completed { get; } = new();
+	public List<string> OutOfStock { get; } = new();
 
 	private DateTime stepStarted;
-	private int waited;
+	private DateTime addonSeenAt;
+	private DateTime lastStatusPoll;
+	private bool actionFired;
+	private int maxToActivate = 2;
 	private int firedRow = -1;
 
 	private bool weOpenedIt;
 
 	public bool Busy => this.Step is not (ActivationStep.Idle or ActivationStep.Done or ActivationStep.Failed);
 
-	public void Begin(IEnumerable<string> wanted) {
+	public void Begin(IEnumerable<string> candidates, int maxToActivate = 2) {
 		this.queue.Clear();
 		this.Completed.Clear();
-		foreach (string w in wanted)
+		this.OutOfStock.Clear();
+		this.maxToActivate = Math.Max(1, maxToActivate);
+
+		foreach (string w in candidates)
 			this.queue.Enqueue(w);
 
 		if (this.queue.Count == 0)
@@ -56,18 +64,42 @@ internal sealed unsafe class FcActionActivator {
 		this.Enter(ActivationStep.Opening);
 		Plugin.Log.Information(
 			$"FcBuffs: activation BEGIN for \"{this.WantedAction}\""
-			+ (this.queue.Count > 0 ? $" (+{this.queue.Count} more this session)" : ""));
+			+ (this.queue.Count > 0 ? $" (+{this.queue.Count} fallback/queued, max {this.maxToActivate})" : ""));
 	}
 
 	public void Reset() {
 		this.Step = ActivationStep.Idle;
-		this.waited = 0;
+		this.actionFired = false;
 	}
 
 	private void Enter(ActivationStep step) {
 		this.Step = step;
 		this.stepStarted = DateTime.UtcNow;
-		this.waited = 0;
+		this.addonSeenAt = DateTime.MinValue;
+		this.lastStatusPoll = DateTime.MinValue;
+		this.actionFired = false;
+	}
+
+	private bool ReadyAfterAddonSeen() {
+		var now = DateTime.UtcNow;
+		if (this.addonSeenAt == DateTime.MinValue) {
+			this.addonSeenAt = now;
+			return false;
+		}
+		return now - this.addonSeenAt >= UiSettle;
+	}
+
+	private bool AdvanceOrFinish() {
+		if (this.Completed.Count < this.maxToActivate && this.queue.Count > 0) {
+			this.WantedAction = this.queue.Dequeue();
+			this.firedRow = -1;
+			Plugin.Log.Information($"FcBuffs: continuing with \"{this.WantedAction}\"");
+			this.Enter(ActivationStep.Reading);
+			return true;
+		}
+
+		this.Enter(ActivationStep.Closing);
+		return false;
 	}
 
 	private void Fail(string reason) {
@@ -112,13 +144,12 @@ internal sealed unsafe class FcActionActivator {
 	}
 
 	private void TickOpening() {
-
 		if (Addon("FreeCompanyAction") is not null) {
 			this.Enter(ActivationStep.Reading);
 			return;
 		}
 
-		if (this.waited++ == 0) {
+		if (!this.actionFired) {
 			var agent = AgentFreeCompany.Instance();
 			if (agent is null) {
 				this.Fail("the FreeCompany agent is unavailable");
@@ -127,15 +158,15 @@ internal sealed unsafe class FcActionActivator {
 
 			this.weOpenedIt = Addon("FreeCompany") is null;
 			agent->Show();
+			this.actionFired = true;
 			Plugin.Diag("FcBuffs: asked AgentFreeCompany to show");
 		}
 
-		if (this.waited > SettleTicks && Addon("FreeCompany") is not null)
+		if (Addon("FreeCompany") is not null && this.ReadyAfterAddonSeen())
 			this.Enter(ActivationStep.SelectingTab);
 	}
 
 	private void TickSelectingTab() {
-
 		if (Addon("FreeCompanyAction") is not null) {
 			this.Enter(ActivationStep.Reading);
 			return;
@@ -147,7 +178,7 @@ internal sealed unsafe class FcActionActivator {
 			return;
 		}
 
-		if (this.waited++ != SettleTicks)
+		if (this.actionFired || !this.ReadyAfterAddonSeen())
 			return;
 
 		var dismiss = stackalloc AtkValue[1];
@@ -173,17 +204,20 @@ internal sealed unsafe class FcActionActivator {
 		values[1].Type = AtkValueType.UInt;
 		values[1].UInt = 4;
 		fc->FireCallback(2, values, true);
+		this.actionFired = true;
 
 		Plugin.Log.Information("FcBuffs: selected the Actions tab");
 	}
 
 	private void TickReading() {
-		if (this.waited++ < SettleTicks)
+		if (Addon("FreeCompanyAction") is null || !this.ReadyAfterAddonSeen())
 			return;
 
 		var best = FcBuffReader.BestRowFor(this.WantedAction);
 		if (best is null) {
-			this.Fail($"no \"{this.WantedAction}\" in the inactive list");
+			Plugin.Log.Information($"FcBuffs: no \"{this.WantedAction}\" in stock; skipping to next priority");
+			this.OutOfStock.Add(this.WantedAction);
+			this.AdvanceOrFinish();
 			return;
 		}
 
@@ -217,15 +251,11 @@ internal sealed unsafe class FcActionActivator {
 
 	private void TickExecuting() {
 		var menu = Addon("ContextMenu");
-		if (menu is null)
-			return;
-
-		if (this.waited++ < SettleTicks)
+		if (menu is null || !this.ReadyAfterAddonSeen())
 			return;
 
 		string? first = FcBuffReader.ContextMenuFirstItem(menu);
 		if (first is null || !first.Equals("Execute Action", StringComparison.OrdinalIgnoreCase)) {
-
 			Plugin.Log.Warning($"FcBuffs: context menu AtkValues = [{DescribeMenu(menu)}]");
 			this.Fail($"context menu item 0 is \"{first ?? "unreadable"}\", not Execute Action -- refusing to pick an index");
 			return;
@@ -250,10 +280,7 @@ internal sealed unsafe class FcActionActivator {
 
 	private void TickConfirming() {
 		var yesno = Addon("SelectYesno");
-		if (yesno is null)
-			return;
-
-		if (this.waited++ < SettleTicks)
+		if (yesno is null || !this.ReadyAfterAddonSeen())
 			return;
 
 		var values = stackalloc AtkValue[1];
@@ -266,29 +293,21 @@ internal sealed unsafe class FcActionActivator {
 	}
 
 	private void TickSettling() {
-		if (this.waited++ < SettleTicks * 2)
+		var now = DateTime.UtcNow;
+		if (now - this.lastStatusPoll < StatusPollInterval)
 			return;
+		this.lastStatusPoll = now;
 
-		bool up = FcBuffReader.ActiveFamilies()
-			.Contains(FcBuffReader.NormaliseName(this.WantedAction));
-
-		if (up) {
+		FcBuffReader.FillActiveFamilies(this.activeScratch);
+		if (this.activeScratch.Contains(FcBuffReader.NormaliseName(this.WantedAction))) {
 			Plugin.Log.Information($"FcBuffs: \"{this.WantedAction}\" is now active");
 			this.Completed.Add(this.WantedAction);
-
-			if (this.queue.Count > 0) {
-				this.WantedAction = this.queue.Dequeue();
-				this.firedRow = -1;
-				Plugin.Log.Information($"FcBuffs: continuing with \"{this.WantedAction}\"");
-				this.Enter(ActivationStep.Reading);
-				return;
-			}
-
-			this.Enter(ActivationStep.Closing);
+			this.AdvanceOrFinish();
 			return;
 		}
 
-		this.Fail($"fired row {this.firedRow} but \"{this.WantedAction}\" never appeared on the player");
+		if (now - this.stepStarted >= StatusTimeout)
+			this.Fail($"fired row {this.firedRow} but \"{this.WantedAction}\" never appeared on the player");
 	}
 
 	private void TickClosing() {
@@ -297,8 +316,9 @@ internal sealed unsafe class FcActionActivator {
 			return;
 		}
 
-		if (this.waited++ == 0) {
+		if (!this.actionFired) {
 			CloseWindow();
+			this.actionFired = true;
 			return;
 		}
 

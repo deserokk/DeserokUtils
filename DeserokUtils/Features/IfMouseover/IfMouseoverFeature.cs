@@ -26,19 +26,28 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 	private static readonly System.Text.RegularExpressions.Regex TokenPattern =
 		new(@"\{([A-Za-z0-9|]+)\}", System.Text.RegularExpressions.RegexOptions.Compiled);
 
+	private static readonly System.Text.RegularExpressions.Regex MultiSpacePattern =
+		new(@"\s{2,}", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+	private static readonly (string Line, string ButtonId)[] Templates = {
+		("/ifmo /ac Clemency {mo}", "Copy##ifmo_0"),
+		("/ifmo /ac Cover {mo|2}", "Copy##ifmo_1"),
+		("/ifmo /ac \"Heart of Corundum\" {mo|2|noop}", "Copy##ifmo_2"),
+	};
+
 	private void OnIfMouseover(string command, string arguments) {
 		string payload = arguments.Trim();
 
 		if (payload.Length == 0) {
-			Plugin.Chat.PrintError("[IfMouseover] nothing to run. Usage: /ifmo /ac Clemency {mo}");
+			Plugin.Log.Warning("/ifmo: called with empty arguments.");
+			Plugin.Diag("/ifmo: nothing to run. Usage: /ifmo /ac Clemency {mo}");
 			return;
 		}
 
 		var match = TokenPattern.Match(payload);
-
 		if (!match.Success) {
-			Plugin.Chat.PrintError("[IfMouseover] no {…} token in that line, so /ifmo would change nothing. "
-				+ "Put {mo} -- or {mo|2}, {mo|2|noop} -- where the target goes.");
+			Plugin.Log.Warning($"/ifmo: missing {{...}} token in \"{payload}\".");
+			Plugin.Diag("/ifmo: no {...} token in line.");
 			return;
 		}
 
@@ -61,7 +70,7 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 		}
 
 		string line = payload.Remove(match.Index, match.Length).Insert(match.Index, placeholder ?? string.Empty);
-		line = System.Text.RegularExpressions.Regex.Replace(line, @"\s{2,}", " ").Trim();
+		line = MultiSpacePattern.Replace(line, " ").Trim();
 
 		this.lastDecision = $"{(placeholder is null ? "targeted normally" : $"used {placeholder}")} -- {why}";
 		Trace($"/ifmo: {why} -> {line}");
@@ -176,17 +185,16 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 	private void RunItemChain(string name, string[] chain) {
 		uint? itemId = Features.ItemUse.ItemLookup.Resolve(name);
 		if (itemId is null) {
-			Plugin.Chat.PrintError($"[IfMouseover] \"{name}\" is not an item you can use."
-				+ Features.ItemUse.ItemLookup.SuggestionFor(name));
+			var msg = $"/ifmo: \"{name}\" is not a usable item.{Features.ItemUse.ItemLookup.SuggestionFor(name)}";
+			Plugin.Log.Warning(msg);
+			Plugin.Diag(msg);
 			return;
 		}
 
 		var stack = Features.ItemUse.ItemUseFeature.PickStack(itemId.Value);
 		if (stack is null) {
-
-			Plugin.Chat.PrintError($"[IfMouseover] you are not carrying any {name}.");
-			this.lastDecision = $"sent nothing -- no {name} in the bags";
-			Trace($"/ifmo: no {name} in the bags -> nothing sent");
+			this.lastDecision = $"sent nothing -- no {name} in bags";
+			Trace($"/ifmo: no {name} in bags -> nothing sent");
 			return;
 		}
 
@@ -249,61 +257,42 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 	}
 
 	public void DrawSection() {
-		ImGui.TextWrapped(
-			"Put a token where the target goes. Each candidate is checked against the action, and the "
-			+ "first one it would actually land on is used.");
+		var s = UI.Chrome.Scale;
+
+		ImGui.TextWrapped("Evaluates a target chain left to right and executes the action directly with native queueing on the first valid target.");
 		ImGui.Spacing();
 
+		UI.Chrome.SectionLabel("Target Chains");
+		ImGui.Spacing();
 		if (ImGui.BeginTable("ifmo_chain", 2,
 			ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp)) {
-			ImGui.TableSetupColumn("token", ImGuiTableColumnFlags.WidthFixed, 130f);
-			ImGui.TableSetupColumn("meaning");
+			ImGui.TableSetupColumn("Token", ImGuiTableColumnFlags.WidthFixed, 140f * s);
+			ImGui.TableSetupColumn("Behavior");
 			ImGui.TableHeadersRow();
-			Row("{mo}", "Mouseover, else ordinary targeting. Good for Clemency.");
-			Row("{mo|2}", "Mouseover, then <2>, else ordinary targeting.");
-			Row("{mo|2|noop}", "Mouseover, then <2>, else send NOTHING.");
+			Row("{mo}", "Mouseover if valid, otherwise current target.");
+			Row("{mo|2}", "Mouseover, then party slot 2, otherwise current target.");
+			Row("{mo|2|noop}", "Mouseover, then party slot 2, otherwise do nothing (never self-casts).");
 			ImGui.EndTable();
 		}
 
 		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"Note: Ending a chain with noop prevents accidental self-casting (including when your "
-			+ "cursor rests over your own character). Actions execute directly with native queueing.");
-		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"Any placeholder the game understands works as a segment -- mo, 2, t, f, me and the rest. "
-			+ "There is no list of allowed names; whatever the game resolves is legal.");
+		ImGui.TextWrapped("Any standard FFXIV placeholder works (mo, t, f, 2-8, me). Ending with noop skips self on <mo> unless me or 1 is explicitly listed.");
 
 		ImGui.Spacing();
-		foreach (string template in new[] {
-			"/ifmo /ac Clemency {mo}",
-			"/ifmo /ac Cover {mo|2}",
-			"/ifmo /ac \"Heart of Corundum\" {mo|2|noop}",
-		}) {
-			ImGui.TextUnformatted(template);
-			ImGui.SameLine();
-			if (ImGui.Button($"Copy##ifmo{template.Length}"))
+		UI.Chrome.SectionLabel("Examples");
+		ImGui.Spacing();
+		foreach (var (template, buttonId) in Templates) {
+			if (UI.Chrome.NeonButton(buttonId, UI.Neon.Accent))
 				ImGui.SetClipboardText(template);
+			ImGui.SameLine(0f, 10f * s);
+			ImGui.AlignTextToFramePadding();
+			ImGui.TextUnformatted(template);
 		}
+	}
 
-		ImGui.Spacing();
-		ImGui.TextDisabled($"last press: {this.lastDecision}");
-
-		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"This replaces the twelve-line ghetto queue with a fallback at the bottom. That pattern "
-			+ "works, but it has a race: press it while the GCD is still rolling and every mouseover "
-			+ "line fails on cooldown, then the GCD expires onto the bare fallback line -- so it "
-			+ "targets normally despite a perfectly good mouseover. The fallback sits last, which is "
-			+ "exactly where it is most likely to win. One line has nothing to race.");
-
-		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"The test is \"would this action work on that target\", not \"is something under the "
-			+ "cursor\". Pointing at an enemy while healing has to fall through to normal targeting, "
-			+ "the way the vanilla macro does -- a presence check would send <mo> anyway and simply "
-			+ "fail. If the action name cannot be read out of your line, it degrades to a presence "
-			+ "check and says so in diagnostics rather than pretending.");
+	public void DrawDiagnostics() {
+		ImGui.TextDisabled($"Last press: {this.lastDecision}");
+		UI.DiagLog.Line($"last press: {this.lastDecision}");
 	}
 
 	private static void Row(string token, string what) {
@@ -312,8 +301,6 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 		ImGui.TextUnformatted(token);
 		ImGui.TableNextColumn();
 		ImGui.TextWrapped(what);
-
-		UI.DiagLog.Line($"{token}  {what}");
 	}
 
 	private static string Reason(uint status) => Features.ItemUse.ItemUseFeature.Reason(status);

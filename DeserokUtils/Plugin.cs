@@ -218,12 +218,15 @@ public sealed class Plugin: IDalamudPlugin {
 
 		var entries = new List<TabEntry> {
 			new TabEntry(castWatch.TabTitle, castWatch.Summary, castWatch.DrawTab) {
+				Diagnostics = castWatch.DrawDiagnostics,
 				Domains = [Domains.Information], Icon = FontAwesomeIcon.Crosshairs,
 			},
 			new TabEntry(ifMouseover.SectionTitle, ifMouseover.Summary, ifMouseover.DrawSection) {
+				Diagnostics = ifMouseover.DrawDiagnostics,
 				Domains = [Domains.Information], Icon = FontAwesomeIcon.MousePointer,
 			},
 			new TabEntry(itemUse.SectionTitle, itemUse.Summary, itemUse.DrawSection) {
+				Diagnostics = itemUse.DrawDiagnostics,
 				Domains = [Domains.Information], Icon = FontAwesomeIcon.Prescription,
 			},
 			new TabEntry(macroIcons.TabTitle, macroIcons.Summary, macroIcons.DrawTab) {

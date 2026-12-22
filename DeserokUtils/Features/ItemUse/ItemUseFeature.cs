@@ -18,6 +18,12 @@ internal sealed unsafe class ItemUseFeature: IDisposable {
 
 	private static string lastDecision = "nothing yet";
 
+	private static readonly (string Line, string ButtonId)[] Templates = {
+		("/dsuitem \"Phoenix Down\" <t>", "Copy##item_0"),
+		("/ifmo /dsuitem \"Phoenix Down\" {mo|t}", "Copy##item_1"),
+		("/dsuitem \"Hi-Potion\"", "Copy##item_2"),
+	};
+
 	public ItemUseFeature() {
 
 		Plugin.Commands.AddHandler("/dsuitem", new CommandInfo(this.OnItem) {
@@ -108,7 +114,8 @@ internal sealed unsafe class ItemUseFeature: IDisposable {
 	private void OnItem(string command, string arguments) {
 		string payload = arguments.Trim();
 		if (payload.Length == 0) {
-			Plugin.Chat.PrintError("[ItemUse] nothing to use. Usage: /dsuitem \"Phoenix Down\" <mo>");
+			Plugin.Log.Warning("/dsuitem: called with empty arguments.");
+			Plugin.Diag("/dsuitem: usage: /dsuitem \"Phoenix Down\" <mo>");
 			return;
 		}
 
@@ -116,16 +123,15 @@ internal sealed unsafe class ItemUseFeature: IDisposable {
 
 		uint? itemId = ItemLookup.Resolve(name);
 		if (itemId is null) {
-
-			Plugin.Chat.PrintError($"[ItemUse] \"{name}\" is not an item you can use.{ItemLookup.SuggestionFor(name)}");
+			var msg = $"/dsuitem: \"{name}\" is not a usable item.{ItemLookup.SuggestionFor(name)}";
+			Plugin.Log.Warning(msg);
+			Plugin.Diag(msg);
 			return;
 		}
 
 		var stack = PickStack(itemId.Value);
 		if (stack is null) {
-
-			Plugin.Chat.PrintError($"[ItemUse] you are not carrying any {name}.");
-			Decided($"no {name} in the bags");
+			Decided($"no {name} in bags");
 			return;
 		}
 
@@ -167,52 +173,28 @@ internal sealed unsafe class ItemUseFeature: IDisposable {
 	}
 
 	public void DrawSection() {
-		ImGui.TextWrapped(
-			"Use an item on a target from a macro. The game has no command that does this -- there is "
-			+ "no /item and no /use in any of its 541 text commands -- even though an item dragged onto "
-			+ "a hotbar uses on your target perfectly well.");
+		var s = UI.Chrome.Scale;
+
+		ImGui.TextWrapped("Use a consumable item on a target from a macro. Uses NQ stacks before HQ and supports all standard placeholders (<t>, <mo>, <2>, <me>).");
 		ImGui.Spacing();
 
-		foreach (string template in new[] {
-			"/dsuitem \"Phoenix Down\" <t>",
-			"/ifmo /dsuitem \"Phoenix Down\" {mo|t}",
-			"/dsuitem \"Hi-Potion\"",
-		}) {
-			ImGui.TextUnformatted(template);
-			ImGui.SameLine();
-			if (ImGui.Button($"Copy##item{template.Length}"))
+		UI.Chrome.SectionLabel("Examples");
+		ImGui.Spacing();
+		foreach (var (template, buttonId) in Templates) {
+			if (UI.Chrome.NeonButton(buttonId, UI.Neon.Accent))
 				ImGui.SetClipboardText(template);
+			ImGui.SameLine(0f, 10f * s);
+			ImGui.AlignTextToFramePadding();
+			ImGui.TextUnformatted(template);
 		}
 
 		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"Any placeholder the game understands works -- <t>, <mo>, <2>, <me> -- and it is resolved "
-			+ "by the game's own resolver, so party frames and alliance lists count as a mouseover. "
-			+ "Leave the placeholder off to use on your current target, which is what a hotbar press does.");
+		ImGui.TextWrapped("Combine with /ifmo for fallback targeting and /watch + /ifwatch for callouts.");
+	}
 
-		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"Wrap it in /ifmo to get the chain: /ifmo /dsuitem \"Phoenix Down\" {mo|t} checks whether the "
-			+ "item would actually work on your mouseover, falls back to your target if it would not, "
-			+ "and sends nothing if neither target is valid.");
-
-		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"NQ is spent before HQ. Phoenix Downs have no HQ, but potions do, and a macro that quietly "
-			+ "reached for the better stack would cost money every press.");
-
-		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"/watch and /ifwatch work across this unchanged -- the use goes through the same engine "
-			+ "call a hotbar press does, so CastWatch sees it and {who} names whoever received it.");
-
-		ImGui.Spacing();
-		ImGui.TextDisabled($"last press: {lastDecision}");
-
-		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"Inside /ifmo, /item and /useitem are read as the same thing -- that line is never handed to "
-			+ "the game, so nothing can collide with it. On its own, the command is /dsuitem.");
+	public void DrawDiagnostics() {
+		ImGui.TextDisabled($"Last press: {lastDecision}");
+		UI.DiagLog.Line($"last press: {lastDecision}");
 	}
 
 	public void Dispose() => Plugin.Commands.RemoveHandler("/dsuitem");
