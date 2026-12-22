@@ -34,7 +34,9 @@ internal sealed class CastWatchFeature: IDisposable {
 
 	private void OnWatch(string command, string arguments) {
 
-		(string rest, TargetFilter filter) = ParseFilter(arguments.Trim());
+		(string rest, TargetFilter filter, bool ok) = ParseFilter(arguments.Trim());
+		if (!ok)
+			return;
 		string name = StripQuotes(rest);
 
 		if (name.Length == 0) {
@@ -67,11 +69,11 @@ internal sealed class CastWatchFeature: IDisposable {
 			return;
 		}
 
-		(ActionType type, uint id) = resolved.Value;
+		(ActionType type, System.Collections.Generic.IReadOnlyCollection<uint> ids) = resolved.Value;
 
 		WatchContext context = WatchContext.Capture();
-		this.watcher.Arm(id, name, type, context, filter);
-		Plugin.Diag($"armed {name} ({type} {id}) filter={filter} | {context.Summary()}");
+		this.watcher.Arm(ids, name, type, context, filter);
+		Plugin.Diag($"armed {name} ({type} [{string.Join(",", ids)}]) filter={filter} | {context.Summary()}");
 	}
 
 	private void OnIfWatch(string command, string arguments) {
@@ -245,10 +247,10 @@ internal sealed class CastWatchFeature: IDisposable {
 		UI.DiagLog.Line($"{cmd}  {what}");
 	}
 
-	private static (string Remainder, TargetFilter Filter) ParseFilter(string input) {
+	private static (string Remainder, TargetFilter Filter, bool Ok) ParseFilter(string input) {
 		int dash = input.LastIndexOf("--", StringComparison.Ordinal);
 		if (dash < 0)
-			return (input, TargetFilter.Any);
+			return (input, TargetFilter.Any, true);
 
 		string flag = input[(dash + 2)..].Trim().ToLowerInvariant();
 		string rest = input[..dash].Trim();
@@ -262,11 +264,11 @@ internal sealed class CastWatchFeature: IDisposable {
 		};
 
 		if (filter is null) {
-			Plugin.Chat.PrintError($"[CastWatch] unknown filter \"--{flag}\". Use --self, --notself, --party or --any.");
-			return (rest, TargetFilter.Any);
+			Plugin.Chat.PrintError($"[CastWatch] unknown filter \"--{flag}\". Use --self, --notself, --party or --any. Nothing armed.");
+			return (rest, TargetFilter.Any, false);
 		}
 
-		return (rest, filter.Value);
+		return (rest, filter.Value, true);
 	}
 
 	private static string SubstituteWho(string payload, WatchContext? context, ulong whoId) {
@@ -291,44 +293,21 @@ internal sealed class CastWatchFeature: IDisposable {
 		return s;
 	}
 
-	private static (ActionType Type, uint Id)? Resolve(string name) {
-		uint? action = ResolveActionId(name);
+	private static (ActionType Type, System.Collections.Generic.IReadOnlyCollection<uint> Ids)? Resolve(string name) {
+		var actionIds = Features.IfMouseover.ActionLookup.ResolveAllIds(name);
 		uint? item = ResolveItemId(name);
 
-		if (action is not null && item is not null) {
+		if (actionIds.Count > 0 && item is not null) {
 			Plugin.Chat.PrintError(
-				$"[CastWatch] \"{name}\" is both an action ({action}) and an item ({item}). Watching the ACTION.");
-			return (ActionType.Action, action.Value);
+				$"[CastWatch] \"{name}\" is both an action ({actionIds.Count} id(s)) and an item ({item}). Watching the ACTION.");
+			return (ActionType.Action, actionIds);
 		}
 
-		if (action is not null)
-			return (ActionType.Action, action.Value);
+		if (actionIds.Count > 0)
+			return (ActionType.Action, actionIds);
 		if (item is not null)
-			return (ActionType.Item, item.Value);
+			return (ActionType.Item, new[] { item.Value });
 		return null;
-	}
-
-	private static System.Collections.Generic.Dictionary<string, uint>? actionsByName;
-
-	private static uint? ResolveActionId(string name) {
-		if (actionsByName is null) {
-			var map = new System.Collections.Generic.Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
-			var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Action>();
-			if (sheet is null)
-				return null;
-
-			foreach (var row in sheet) {
-				if (!row.IsPlayerAction)
-					continue;
-				string rowName = row.Name.ExtractText();
-				if (rowName.Length > 0)
-					map.TryAdd(rowName, row.RowId);
-			}
-
-			actionsByName = map;
-		}
-
-		return actionsByName.TryGetValue(name, out uint id) ? id : null;
 	}
 
 	private static uint? ResolveItemId(string name) => DeserokUtils.Features.ItemUse.ItemLookup.Resolve(name);

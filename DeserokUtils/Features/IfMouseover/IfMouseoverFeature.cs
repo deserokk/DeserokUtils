@@ -49,7 +49,10 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 			return;
 		}
 
-		(string? placeholder, bool send, string why) = this.Decide(payload, chain);
+		if (this.TryRunActionDirect(payload, chain))
+			return;
+
+		(string? placeholder, bool send, string why) = DecidePresenceOnly(chain);
 
 		if (!send) {
 			this.lastDecision = $"sent nothing -- {why}";
@@ -58,7 +61,6 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 		}
 
 		string line = payload.Remove(match.Index, match.Length).Insert(match.Index, placeholder ?? string.Empty);
-		line = AddMissingQuotes(line, match.Index);
 		line = System.Text.RegularExpressions.Regex.Replace(line, @"\s{2,}", " ").Trim();
 
 		this.lastDecision = $"{(placeholder is null ? "targeted normally" : $"used {placeholder}")} -- {why}";
@@ -67,22 +69,108 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 		GameCommands.Queue(line);
 	}
 
-	private static string AddMissingQuotes(string line, int tokenAt) {
-		var span = ActionLookup.ActionNameIn(line);
-		if (span is null || span.Value.Quoted)
-			return line;
-		if (!span.Value.Name.Contains(' '))
-			return line;
-		if (span.Value.Start > tokenAt)
-			return line;
-		if (ActionLookup.Resolve(span.Value.Name, span.Value.PvpVerb || ActionLookup.InPvp) is null)
-			return line;
+	private static bool HasSegment(string[] chain, string target) {
+		foreach (var seg in chain) {
+			if (seg.Equals(target, StringComparison.OrdinalIgnoreCase))
+				return true;
+		}
+		return false;
+	}
 
-		string quoted = line.Remove(span.Value.Start, span.Value.Length)
-			.Insert(span.Value.Start, $"\"{span.Value.Name}\"");
-		Trace($"/ifmo: added the quotes \"{span.Value.Name}\" needs -- the action commands reject "
-			+ "unquoted multi-word names.");
-		return quoted;
+	private bool TryRunActionDirect(string payload, string[] chain) {
+		var span = ActionLookup.ActionNameIn(payload);
+		if (span is null)
+			return false;
+
+		string name = span.Value.Name;
+		bool preferPvp = span.Value.PvpVerb || ActionLookup.InPvp;
+		var found = ActionLookup.Resolve(name, preferPvp);
+		if (found is null) {
+			Trace($"/ifmo: unknown action \"{name}\"; falling back to presence check.");
+			return false;
+		}
+
+		var manager = ActionManager.Instance();
+		if (manager is null)
+			return false;
+
+		uint actionId = found.Value.Id;
+		uint adjusted = manager->GetAdjustedActionId(actionId);
+		if (adjusted != actionId && adjusted != 0) {
+			Plugin.Log.Information(
+				$"IfMouseover: \"{name}\" is action {actionId}, adjusted to {adjusted} (trait/level sync).");
+			actionId = adjusted;
+		}
+
+		if (found.Value.Ambiguous && ambiguityLogged.Add($"{name}|{preferPvp}")) {
+			Plugin.Log.Information($"IfMouseover: \"{name}\" exists in PvP and PvE; "
+				+ $"using {(found.Value.Pvp ? "PvP" : "PvE")} row ({found.Value.Id}). "
+				+ $"verb={(span.Value.PvpVerb ? "/pvpac" : "/ac")} inPvp={ActionLookup.InPvp}");
+		}
+
+		var self = Plugin.Objects.LocalPlayer;
+		ulong selfId = self?.GameObjectId ?? 0;
+
+		bool skipSelfOnMo = HasSegment(chain, "noop")
+			&& !HasSegment(chain, "me")
+			&& !HasSegment(chain, "1");
+
+		foreach (string seg in chain) {
+			if (seg.Equals("noop", StringComparison.OrdinalIgnoreCase)) {
+				this.lastDecision = $"sent nothing -- no candidate before noop could take {name}";
+				Trace($"/ifmo: no candidate before noop could take {name} -> nothing sent (noop)");
+				return true;
+			}
+
+			var who = Resolve(seg);
+			if (who is null) {
+				Trace($"/ifmo: <{seg}> resolves to nobody");
+				continue;
+			}
+
+			ulong whoId = who->GetGameObjectId();
+			if (skipSelfOnMo && seg.Equals("mo", StringComparison.OrdinalIgnoreCase) && whoId == selfId) {
+				Trace($"/ifmo: <mo> is self ({who->NameString}); skipped due to noop chain");
+				continue;
+			}
+
+			bool can = ActionManager.CanUseActionOnTarget(actionId, who);
+			uint status = self is null ? 0 : ActionManager.GetActionInRangeOrLoS(
+				actionId,
+				(FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)self.Address,
+				who);
+
+			Trace($"/ifmo: {name} ({actionId}{(found.Value.Pvp ? ", PvP" : "")}) on <{seg}> "
+				+ $"= {who->NameString}: CanUseActionOnTarget={can}, rangeOrLoS={status}{Explain(status)}");
+
+			if (can && status == 0) {
+				bool sent = manager->UseAction(
+					ActionType.Action, actionId, whoId, 0,
+					ActionManager.UseActionMode.Queue, 0, null);
+				this.lastDecision = $"used <{seg}> -- {name} on {who->NameString}";
+				Trace($"/ifmo: {name} -> {who->NameString} via <{seg}> (UseAction Queue returned {sent})");
+				return true;
+			}
+		}
+
+		ulong fallbackTarget = Plugin.Targets.Target?.GameObjectId ?? Features.ItemUse.ItemUseFeature.NoTarget;
+		bool fallbackSent = manager->UseAction(
+			ActionType.Action, actionId, fallbackTarget, 0,
+			ActionManager.UseActionMode.Queue, 0, null);
+		this.lastDecision = $"targeted normally -- nothing in the chain could take {name}";
+		Trace($"/ifmo: fallback {name} -> {Features.ItemUse.ItemUseFeature.NameOf(fallbackTarget)} (UseAction Queue returned {fallbackSent})");
+		return true;
+	}
+
+	private static (string? Placeholder, bool Send, string Why) DecidePresenceOnly(string[] chain) {
+		foreach (string seg in chain) {
+			if (seg.Equals("noop", StringComparison.OrdinalIgnoreCase))
+				return (null, false, "nothing resolved before noop");
+			var who = Resolve(seg);
+			if (who is not null)
+				return ($"<{seg}>", true, $"<{seg}> resolves to {who->NameString} -- presence check only");
+		}
+		return (null, true, "nothing in the chain resolved -- ordinary targeting");
 	}
 
 	private void RunItemChain(string name, string[] chain) {
@@ -130,78 +218,17 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 		}
 
 		ulong target = Plugin.Targets.Target?.GameObjectId ?? Features.ItemUse.ItemUseFeature.NoTarget;
+		uint fallbackStatus = Features.ItemUse.ItemUseFeature.Status(stack.Value.UseId, target);
+		if (fallbackStatus != 0) {
+			string targetName = Features.ItemUse.ItemUseFeature.NameOf(target);
+			this.lastDecision = $"sent nothing -- {name} cannot target {targetName}";
+			Trace($"/ifmo: fallback {name} on {targetName}: status={fallbackStatus}{Explain(fallbackStatus)} -> nothing sent");
+			return;
+		}
+
 		bool fallback = Features.ItemUse.ItemUseFeature.Send(stack.Value.UseId, target);
-		this.lastDecision = $"targeted normally -- nothing in the chain could take {name}";
-		Trace($"/ifmo: nothing in the chain could take {name} -> current target "
-			+ $"({Features.ItemUse.ItemUseFeature.NameOf(target)}), UseAction returned {fallback}");
-	}
-
-	private (string? Placeholder, bool Send, string Why) Decide(string payload, string[] chain) {
-		var span = ActionLookup.ActionNameIn(payload);
-		string? name = span?.Name;
-
-		bool preferPvp = span?.PvpVerb == true || ActionLookup.InPvp;
-		var found = name is null ? null : ActionLookup.Resolve(name, preferPvp);
-		uint? actionId = found?.Id;
-
-		if (actionId is uint named) {
-			var manager = ActionManager.Instance();
-			if (manager is not null) {
-				uint adjusted = manager->GetAdjustedActionId(named);
-				if (adjusted != named && adjusted != 0) {
-					Plugin.Log.Information(
-						$"IfMouseover: \"{name}\" is action {named}, but the game would cast {adjusted} "
-						+ "right now (trait upgrade or level sync). Checking the one it would cast.");
-					actionId = adjusted;
-				}
-			}
-		}
-
-		if (found is { Ambiguous: true } && ambiguityLogged.Add($"{name}|{preferPvp}")) {
-			Plugin.Log.Information($"IfMouseover: \"{name}\" exists as both a PvP and a non-PvP action; "
-				+ $"using the {(found.Value.Pvp ? "PvP" : "non-PvP")} row ({found.Value.Id}). "
-				+ $"verb={(span?.PvpVerb == true ? "/pvpac" : "/ac")} inPvp={ActionLookup.InPvp}");
-		}
-
-		if (actionId is null) {
-
-			Trace($"/ifmo: no usable action name in that line ({name ?? "none found"}); presence check only.");
-			foreach (string seg in chain) {
-				if (seg.Equals("noop", StringComparison.OrdinalIgnoreCase))
-					return (null, false, "nothing resolved, and the chain ends in noop");
-				var who = Resolve(seg);
-				if (who is not null)
-					return ($"<{seg}>", true, $"<{seg}> resolves to {who->NameString} -- presence check only");
-			}
-			return (null, true, "nothing in the chain resolved -- ordinary targeting");
-		}
-
-		var self = Plugin.Objects.LocalPlayer;
-		foreach (string seg in chain) {
-
-			if (seg.Equals("noop", StringComparison.OrdinalIgnoreCase))
-				return (null, false, $"no candidate before noop could take {name}");
-
-			var who = Resolve(seg);
-			if (who is null) {
-				Trace($"/ifmo: <{seg}> resolves to nobody");
-				continue;
-			}
-
-			bool can = ActionManager.CanUseActionOnTarget(actionId.Value, who);
-			uint status = self is null ? 0 : ActionManager.GetActionInRangeOrLoS(
-				actionId.Value,
-				(FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)self.Address,
-				who);
-
-			Trace($"/ifmo: {name} ({actionId}{(found!.Value.Pvp ? ", PvP" : "")}) on <{seg}> "
-				+ $"= {who->NameString}: CanUseActionOnTarget={can}, rangeOrLoS={status}{Explain(status)}");
-
-			if (can && status == 0)
-				return ($"<{seg}>", true, $"{name} lands on {who->NameString} via <{seg}>");
-		}
-
-		return (null, true, $"nothing in the chain could take {name} -- ordinary targeting");
+		this.lastDecision = $"targeted normally -- {name} on {Features.ItemUse.ItemUseFeature.NameOf(target)}";
+		Trace($"/ifmo: fallback {name} -> {Features.ItemUse.ItemUseFeature.NameOf(target)}, UseAction returned {fallback}");
 	}
 
 	private static FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject* Resolve(string segment) {
@@ -240,9 +267,8 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 
 		ImGui.Spacing();
 		ImGui.TextWrapped(
-			"⚠ The tail matters, and differs per action. Cover cannot target you, so ordinary targeting "
-			+ "just no-ops. Heart of Corundum CAN target you, so the same fallthrough quietly spends a "
-			+ "cooldown on yourself that you pressed for somebody else. That is what noop is for.");
+			"Note: Ending a chain with noop prevents accidental self-casting (including when your "
+			+ "cursor rests over your own character). Actions execute directly with native queueing.");
 		ImGui.Spacing();
 		ImGui.TextWrapped(
 			"Any placeholder the game understands works as a segment -- mo, 2, t, f, me and the rest. "

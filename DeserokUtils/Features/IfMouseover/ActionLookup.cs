@@ -4,15 +4,17 @@ using System.Collections.Generic;
 namespace DeserokUtils.Features.IfMouseover;
 
 internal static class ActionLookup {
-	private static Dictionary<string, uint>? pveByName;
-	private static Dictionary<string, uint>? pvpByName;
+	private sealed record Entry(uint Id, uint ClassJobId, uint ClassJobCategoryId);
+
+	private static Dictionary<string, List<Entry>>? pveByName;
+	private static Dictionary<string, List<Entry>>? pvpByName;
 
 	private static void Build() {
 		if (pveByName is not null)
 			return;
 
-		var pve = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
-		var pvp = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+		var pve = new Dictionary<string, List<Entry>>(StringComparer.OrdinalIgnoreCase);
+		var pvp = new Dictionary<string, List<Entry>>(StringComparer.OrdinalIgnoreCase);
 
 		var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Action>();
 		if (sheet is not null) {
@@ -23,9 +25,11 @@ internal static class ActionLookup {
 				if (name.Length == 0)
 					continue;
 
-				var target = row.IsPvP ? pvp : pve;
-				if (!target.ContainsKey(name))
-					target[name] = row.RowId;
+				var map = row.IsPvP ? pvp : pve;
+				if (!map.TryGetValue(name, out var list))
+					map[name] = list = new List<Entry>();
+
+				list.Add(new Entry(row.RowId, row.ClassJob.RowId, row.ClassJobCategory.RowId));
 			}
 		}
 
@@ -36,23 +40,55 @@ internal static class ActionLookup {
 
 	public readonly record struct Resolved(uint Id, bool Pvp, bool Ambiguous);
 
+	private static uint PickBestForCurrentJob(List<Entry> entries) {
+		if (entries.Count == 1)
+			return entries[0].Id;
+
+		var jobId = Plugin.Objects.LocalPlayer?.ClassJob.RowId ?? 0;
+		if (jobId != 0) {
+			foreach (var e in entries) {
+				if (e.ClassJobId == jobId)
+					return e.Id;
+			}
+		}
+
+		return entries[0].Id;
+	}
+
 	public static Resolved? Resolve(string name, bool preferPvp) {
 		Build();
 		name = name.Trim();
 
-		bool inPvp = pvpByName!.TryGetValue(name, out uint pvpId);
-		bool inPve = pveByName!.TryGetValue(name, out uint pveId);
+		bool inPvp = pvpByName!.TryGetValue(name, out var pvpList);
+		bool inPve = pveByName!.TryGetValue(name, out var pveList);
 		bool both = inPvp && inPve;
 
 		if (preferPvp && inPvp)
-			return new Resolved(pvpId, true, both);
+			return new Resolved(PickBestForCurrentJob(pvpList!), true, both);
 		if (!preferPvp && inPve)
-			return new Resolved(pveId, false, both);
+			return new Resolved(PickBestForCurrentJob(pveList!), false, both);
 		if (inPvp)
-			return new Resolved(pvpId, true, both);
+			return new Resolved(PickBestForCurrentJob(pvpList!), true, both);
 		if (inPve)
-			return new Resolved(pveId, false, both);
+			return new Resolved(PickBestForCurrentJob(pveList!), false, both);
 		return null;
+	}
+
+	public static HashSet<uint> ResolveAllIds(string name) {
+		Build();
+		name = name.Trim();
+
+		var ids = new HashSet<uint>();
+		if (pveByName!.TryGetValue(name, out var pveList)) {
+			foreach (var e in pveList)
+				ids.Add(e.Id);
+		}
+		if (pvpByName!.TryGetValue(name, out var pvpList)) {
+			foreach (var e in pvpList)
+				ids.Add(e.Id);
+		}
+
+		return ids;
 	}
 
 	public static string? Suggest(string name) {
