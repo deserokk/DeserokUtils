@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 
 using Dalamud.Bindings.ImGui;
@@ -13,12 +15,18 @@ internal sealed unsafe class DresserOverlay {
 	private const string AddonName = "MiragePrismPrismBox";
 
 	private readonly DresserFeature feature;
+
 	private bool showResults;
+	private float measuredBodyHeight;
+	private float appliedHeight;
+	private float lastScale;
+	private bool userResized;
+	private bool lastPacking;
 
 	private DresserScan.Result? derivedFor;
 	private int slotsRecoverable;
 	private int freeSlotsNeeded;
-	private System.Collections.Generic.List<(string Item, string Dye)> expensiveDyes = new();
+	private List<(string Item, string Dye)> expensiveDyes = new();
 
 	private long freeReadAt = long.MinValue / 2;
 	private int freeBagSlots;
@@ -26,9 +34,7 @@ internal sealed unsafe class DresserOverlay {
 	public DresserOverlay(DresserFeature feature) => this.feature = feature;
 
 	public void Draw() {
-
 		if (!Plugin.Config.DresserOverlay) return;
-
 		if (Plugin.GameGui.GameUiHidden) return;
 
 		if (!TryGetFooterAnchor(out var anchor)) {
@@ -49,45 +55,132 @@ internal sealed unsafe class DresserOverlay {
 			| ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing
 			| ImGuiWindowFlags.NoNavFocus | ImGuiWindowFlags.NoBackground;
 
-		if (!ImGui.Begin("##dsu_dresser_button", flags)) { ImGui.End(); return; }
+		Neon.Push();
+		try {
+			if (!ImGui.Begin("##dsu_dresser_button", flags)) {
+				ImGui.End();
+				return;
+			}
 
-		var packer = this.feature.Packer;
+			using var surface = Chrome.PushSurface();
+			var packer = this.feature.Packer;
 
-		if (packer.Running) {
-			if (Accent.Button("Stop packing", Accent.Amber)) packer.Stop("you stopped it");
+			if (packer.Running) {
+				if (Chrome.NeonButton("Stop Packing##dsu_dresser_stop", Neon.Amber, primary: true))
+					packer.Stop("Stopped by user.");
+			}
+			else if (Chrome.NeonButton("Scan Dresser##dsu_dresser_scan", Neon.Accent, primary: true)) {
+				this.feature.Run(quiet: true);
+				this.showResults = true;
+				this.userResized = false;
+				this.appliedHeight = 0f;
+			}
+
+			ImGui.End();
 		}
-		else if (Accent.Button("Scan dresser", Accent.Blue)) {
-			this.feature.Run(quiet: true);
-			this.showResults = true;
+		finally {
+			Neon.Pop();
 		}
-
-		ImGui.End();
 	}
 
 	private void DrawResultsWindow() {
-		var open = this.showResults;
+		const ImGuiWindowFlags flags =
+			ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoBackground
+			| ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoSavedSettings;
 
-		ImGui.SetNextWindowSize(new Vector2(330f, 0f), ImGuiCond.FirstUseEver);
-		if (!ImGui.Begin("Dresser##dsu_dresser_results", ref open,
-			    ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings)) {
-			ImGui.End();
-			this.showResults = open;
-			return;
+		var s = Chrome.Scale;
+		var vp = ImGui.GetMainViewport().Size;
+		var minW = 340f * s;
+		var minH = 180f * s;
+		var maxW = MathF.Min(720f * s, vp.X * 0.90f);
+		var maxH = MathF.Max(minH, vp.Y * 0.85f);
+		var autoMaxH = MathF.Max(minH, vp.Y * 0.50f);
+		var headerPlusPad = Chrome.HeaderHeight + (8f * s) + Chrome.Pad;
+
+		var packing = this.feature.Packer.Running;
+		if (packing != this.lastPacking) {
+			this.lastPacking = packing;
+			this.userResized = false;
+			this.appliedHeight = 0f;
 		}
 
-		this.DrawContents();
+		if (MathF.Abs(s - this.lastScale) >= 0.01f) {
+			this.lastScale = s;
+			this.userResized = false;
+			this.appliedHeight = 0f;
+		}
 
-		ImGui.End();
-		this.showResults = open;
+		Neon.Push();
+		ImGui.SetNextWindowSizeConstraints(new Vector2(minW, minH), new Vector2(maxW, maxH));
+
+		if (!this.userResized) {
+			var desiredH = this.measuredBodyHeight > 1f
+				? Math.Clamp(headerPlusPad + this.measuredBodyHeight + (4f * s), minH, autoMaxH)
+				: Math.Clamp(380f * s, minH, autoMaxH);
+			if (MathF.Abs(desiredH - this.appliedHeight) > 2f) {
+				var desiredW = Math.Clamp(430f * s, minW, maxW);
+				ImGui.SetNextWindowSize(new Vector2(desiredW, desiredH), ImGuiCond.Always);
+				this.appliedHeight = desiredH;
+			}
+		}
+
+		try {
+			var open = this.showResults;
+			if (!ImGui.Begin("Dresser##dsu_dresser_results", ref open, flags)) {
+				ImGui.End();
+				this.showResults = open;
+				return;
+			}
+
+			using var surface = Chrome.PushSurface();
+			var pos = ImGui.GetWindowPos();
+			var size = ImGui.GetWindowSize();
+			if (this.appliedHeight > 1f && MathF.Abs(size.Y - this.appliedHeight) > 2f)
+				this.userResized = true;
+
+			Chrome.PaintShell(pos, size);
+
+			var result = this.feature.Last;
+			var subtitle = result is not null && result.Problem is null
+				? $"{result.Used} / {result.Capacity} slots"
+				: null;
+
+			if (Chrome.WindowHeader("Dresser", subtitle, out var bodyTopY))
+				open = false;
+
+			var pad = Chrome.Pad;
+			ImGui.SetCursorPos(new Vector2(pad, bodyTopY));
+			var bodyOpen = ImGui.BeginChild(
+				"##dsu_dresser_body",
+				new Vector2(MathF.Max(60f, size.X - (pad * 2f)), MathF.Max(40f, size.Y - bodyTopY - pad)),
+				false);
+
+			if (bodyOpen) {
+				this.DrawContents();
+				this.measuredBodyHeight = ImGui.GetCursorPosY();
+			}
+
+			ImGui.EndChild();
+			ImGui.End();
+			this.showResults = open;
+		}
+		finally {
+			Neon.Pop();
+		}
 	}
 
 	private void DrawContents() {
 		var packer = this.feature.Packer;
 
 		if (packer.Running) {
-			ImGui.TextColored(new Vector4(0.62f, 0.86f, 0.68f, 1f), packer.Status);
-			ImGui.SameLine();
-			if (ImGui.SmallButton("Stop")) packer.Stop("you stopped it");
+			Chrome.BeginCard();
+			Chrome.SectionLabel("Packing");
+			ImGui.Spacing();
+			ImGui.TextColored(Neon.Green, packer.Status);
+			ImGui.Spacing();
+			if (Chrome.NeonButton("Stop Packing##dresser_stop_card", Neon.Amber, primary: true))
+				packer.Stop("Stopped by user.");
+			Chrome.EndCard(highlighted: true);
 			return;
 		}
 
@@ -98,156 +191,146 @@ internal sealed unsafe class DresserOverlay {
 			this.derivedFor = result;
 			this.slotsRecoverable = result.SlotsRecoverable;
 			this.freeSlotsNeeded = result.FreeSlotsNeeded;
-			this.expensiveDyes = System.Linq.Enumerable.ToList(
-				System.Linq.Enumerable.Distinct(result.ExpensiveDyes));
+			this.expensiveDyes = result.ExpensiveDyes.Distinct().ToList();
 		}
 
 		if (result.Problem is { } problem) {
-			ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.75f, 0.35f, 1f));
-			ImGui.TextUnformatted(problem);
-			ImGui.PopStyleColor();
+			Chrome.BeginCard();
+			ImGui.TextColored(Neon.Amber, problem);
+			Chrome.EndCard();
 			return;
 		}
 
-		ImGui.Text($"{result.Used} of {result.Capacity} slots used");
+		var hasArmoireSection = result.EmptyOutfits.Count > 0
+			|| result.ArmoireEligible.Count > 0
+			|| result.RedundantWithOutfit.Count > 0
+			|| result.FullyArmoireOutfits.Count > 0
+			|| result.ArmoireDuplicate.Count > 0;
 
-		if (result.EmptyOutfits.Count > 0) {
-			ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.75f, 0.35f, 1f));
-			ImGui.TextUnformatted($"{result.EmptyOutfits.Count} outfit(s) in your dresser are empty");
-			ImGui.PopStyleColor();
-			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip(
-					"An outfit holding no pieces. Earlier versions of this tool could create\n"
-					+ "these, and the game gives no way to delete one, because deleting an outfit\n"
-					+ "means restoring an item out of it.\n\n"
-					+ "They are not lost slots forever: put any piece of that set in and the entry\n"
-					+ "becomes a real outfit again. Packing does it for you the next time you loot\n"
-					+ "one.\n\n  "
-					+ string.Join("\n  ", System.Linq.Enumerable.Take(result.EmptyOutfits, 12)));
-		}
+		if (hasArmoireSection) {
+			Chrome.BeginCard();
+			Chrome.SectionLabel("Armoire & Cleanup");
+			ImGui.Spacing();
 
-		if (result.ArmoireEligible.Count > 0) {
-			ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.62f, 0.86f, 0.68f, 1f));
-			ImGui.TextUnformatted($"{result.ArmoireEligible.Count} piece(s) your Armoire takes for free");
-			ImGui.PopStyleColor();
-			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip(
-					"The Armoire stores these at no cost at all, so they are left out of\n"
-					+ "the packing. Store them there and the slots go entirely.\n\n  "
-					+ string.Join("\n  ", System.Linq.Enumerable.Take(result.ArmoireEligible, 12)));
-		}
-
-		if (result.RedundantWithOutfit.Count > 0) {
-			ImGui.TextDisabled($"{result.RedundantWithOutfit.Count} spare piece(s) their outfit already holds");
-			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip(
-					"The outfit for these already has that slot filled, so there is nowhere\n"
-					+ "to pack them. Sell or desynth.\n\n  "
-					+ string.Join("\n  ", System.Linq.Enumerable.Take(result.RedundantWithOutfit, 12)));
-		}
-
-		if (Plugin.Config.DresserArmoire
-		    && (result.ArmoireTransfer.Count > 0 || result.Dissolvable.Count > 0)) {
-			var moving = this.feature.Armoire;
-
-			if (moving.Running) {
-				ImGui.TextColored(new Vector4(0.62f, 0.86f, 0.68f, 1f), moving.Status);
-				ImGui.SameLine();
-				if (ImGui.SmallButton("Stop##armoire")) moving.Stop("you stopped it");
-			}
-			else {
-
-				var label = result.Dissolvable.Count > 0 && result.ArmoireTransfer.Count > 0
-					? $"Move {result.ArmoireTransfer.Count} piece(s) and {result.Dissolvable.Count} outfit(s) to the Armoire"
-					: result.Dissolvable.Count > 0
-						? $"Take apart {result.Dissolvable.Count} outfit(s) into the Armoire"
-						: $"Move {result.ArmoireTransfer.Count} piece(s) to the Armoire";
-
-				if (Accent.Button(label, Accent.Amber)) moving.Start(result);
+			if (result.EmptyOutfits.Count > 0) {
+				ImGui.TextColored(Neon.Amber, $"{result.EmptyOutfits.Count} empty outfit(s) in dresser");
+				if (ImGui.IsItemHovered())
+					ImGui.SetTooltip(
+						"Empty outfit entries. Adding any piece of the set restores them.\n\n  "
+						+ string.Join("\n  ", result.EmptyOutfits.Take(12)));
 			}
 
-			foreach (var why in moving.Failed) {
-				ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.75f, 0.35f, 1f));
-				ImGui.TextWrapped($"• {why}");
-				ImGui.PopStyleColor();
+			if (result.ArmoireEligible.Count > 0) {
+				ImGui.TextColored(Neon.Green, $"{result.ArmoireEligible.Count} piece(s) eligible for Armoire (free storage)");
+				if (ImGui.IsItemHovered())
+					ImGui.SetTooltip(
+						"Store these in the Armoire to free dresser slots at no cost.\n\n  "
+						+ string.Join("\n  ", result.ArmoireEligible.Take(12)));
 			}
-		}
 
-		if (result.FullyArmoireOutfits.Count > 0) {
-			ImGui.TextDisabled(
-				$"{result.FullyArmoireOutfits.Count} packed outfit(s) the Armoire would take whole");
+			if (result.RedundantWithOutfit.Count > 0) {
+				ImGui.TextDisabled($"{result.RedundantWithOutfit.Count} spare piece(s) already in an outfit");
+				if (ImGui.IsItemHovered())
+					ImGui.SetTooltip(
+						"Their outfit already holds that slot. Safe to sell or desynth.\n\n  "
+						+ string.Join("\n  ", result.RedundantWithOutfit.Take(12)));
+			}
 
-			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip(
-					"Every piece in these is Armoire-eligible, so the whole entry could go\n"
-					+ "and the slot would cost nothing. Unpacking is not automated yet.\n\n  "
-					+ string.Join("\n  ", System.Linq.Enumerable.Select(
-						System.Linq.Enumerable.Take(result.FullyArmoireOutfits, 12),
-						x => $"{x.Name} ({x.Pieces})")));
-		}
+			if (Plugin.Config.DresserArmoire
+			    && (result.ArmoireTransfer.Count > 0 || result.Dissolvable.Count > 0)) {
+				var moving = this.feature.Armoire;
+				ImGui.Spacing();
 
-		if (result.ArmoireDuplicate.Count > 0) {
-			ImGui.TextDisabled($"{result.ArmoireDuplicate.Count} piece(s) you already have in the Armoire");
-			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip(
-					"Already stored for free elsewhere, so the dresser copy is surplus.\n\n  "
-					+ string.Join("\n  ", System.Linq.Enumerable.Take(result.ArmoireDuplicate, 12)));
+				if (moving.Running) {
+					ImGui.TextColored(Neon.Green, moving.Status);
+					ImGui.SameLine();
+					if (Chrome.NeonButton("Stop##armoire_stop", Neon.Amber))
+						moving.Stop("Stopped by user.");
+				}
+				else {
+					var label = result.Dissolvable.Count > 0 && result.ArmoireTransfer.Count > 0
+						? $"Move {result.ArmoireTransfer.Count} piece(s) & {result.Dissolvable.Count} outfit(s) to Armoire"
+						: result.Dissolvable.Count > 0
+							? $"Unpack {result.Dissolvable.Count} outfit(s) to Armoire"
+							: $"Move {result.ArmoireTransfer.Count} piece(s) to Armoire";
+
+					if (Chrome.NeonButton($"{label}##armoire_move", Neon.Amber, primary: true))
+						moving.Start(result);
+				}
+
+				foreach (var why in moving.Failed) {
+					ImGui.PushStyleColor(ImGuiCol.Text, Neon.Amber);
+					ImGui.TextWrapped($"- {why}");
+					ImGui.PopStyleColor();
+				}
+			}
+
+			if (result.FullyArmoireOutfits.Count > 0) {
+				ImGui.TextDisabled($"{result.FullyArmoireOutfits.Count} outfit(s) fully Armoire-eligible");
+				if (ImGui.IsItemHovered())
+					ImGui.SetTooltip(
+						"Every piece in these outfits fits in the Armoire.\n\n  "
+						+ string.Join("\n  ", result.FullyArmoireOutfits.Take(12).Select(x => $"{x.Name} ({x.Pieces})")));
+			}
+
+			if (result.ArmoireDuplicate.Count > 0) {
+				ImGui.TextDisabled($"{result.ArmoireDuplicate.Count} duplicate(s) already in Armoire");
+				if (ImGui.IsItemHovered())
+					ImGui.SetTooltip(
+						"Already stored in your Armoire; the dresser copy is surplus.\n\n  "
+						+ string.Join("\n  ", result.ArmoireDuplicate.Take(12)));
+			}
+
+			Chrome.EndCard();
 		}
 
 		var work = result.Additions.Count + result.NewOutfits.Count
-		         + result.Duplicates.Count + result.StoreLoose.Count;
+			+ result.Duplicates.Count + result.StoreLoose.Count;
+
+		Chrome.BeginCard();
+		Chrome.SectionLabel("Outfit Packing");
+		ImGui.Spacing();
 
 		if (work == 0) {
 			ImGui.TextDisabled(result.ArmoireEligible.Count > 0
-				? "No outfits to pack, but see the armoire pieces above."
+				? "No outfits to pack. Check Armoire-eligible pieces above."
 				: "Nothing left to pack.");
+			Chrome.EndCard();
 			return;
 		}
 
 		if (result.StoreLoose.Count > 0) {
-			ImGui.TextUnformatted($"{result.StoreLoose.Count} loose piece(s) to put in the dresser");
+			ImGui.TextUnformatted($"{result.StoreLoose.Count} loose piece(s) in bags to store");
 			if (ImGui.IsItemHovered())
 				ImGui.SetTooltip(
-					"Gear in your bags whose appearance the dresser does not already hold.\n\n  "
-					+ string.Join("\n  ", System.Linq.Enumerable.Select(
-						System.Linq.Enumerable.Take(result.StoreLoose, 12), x => x.Name)));
+					"Bag items whose appearance is not yet in your dresser.\n\n  "
+					+ string.Join("\n  ", result.StoreLoose.Take(12).Select(x => x.Name)));
 		}
 
-		if (this.slotsRecoverable > 0) {
-			ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.62f, 0.86f, 0.68f, 1f));
-			ImGui.Text($"{this.slotsRecoverable} dresser slot(s) recoverable");
-			ImGui.PopStyleColor();
-		}
-		else if (this.slotsRecoverable < 0) {
-
-			ImGui.TextDisabled($"costs {-this.slotsRecoverable} dresser slot(s) to file this away");
-		}
+		if (this.slotsRecoverable > 0)
+			ImGui.TextColored(Neon.Green, $"{this.slotsRecoverable} dresser slot(s) recoverable");
+		else if (this.slotsRecoverable < 0)
+			ImGui.TextDisabled($"Uses {-this.slotsRecoverable} dresser slot(s) to file bag items");
 
 		if (result.OutfitsStarted > 0) {
-			ImGui.TextDisabled($"{result.OutfitsStarted} outfit(s) would be started from one piece");
+			ImGui.TextDisabled($"{result.OutfitsStarted} new outfit(s) started from 1 piece");
 			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip(
-					"No slots recovered now, one goes in as one comes out.\n\n"
-					+ "But once an outfit exists, every future piece of that set joins it\n"
-					+ "for a whole free slot instead of sitting loose. Costs a prism each.");
+				ImGui.SetTooltip("Starts an outfit now (1 prism each) so future set pieces pack for free.");
 		}
 
-		if (result.BagSlotsFreed > 0) {
-			ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.62f, 0.78f, 0.92f, 1f));
-			ImGui.Text($"{result.BagSlotsFreed} bag slot(s) filed away");
-			ImGui.PopStyleColor();
-		}
+		if (result.BagSlotsFreed > 0)
+			ImGui.TextColored(Neon.Green, $"{result.BagSlotsFreed} bag slot(s) freed");
 
 		ImGui.TextDisabled(
-			$"{result.Additions.Count} addition(s), {result.NewOutfits.Count} new outfit(s), "
+			$"{result.Additions.Count} addition(s) · {result.NewOutfits.Count} new outfit(s) · "
 			+ $"{result.Duplicates.Count} duplicate(s)");
 
 		if (result.InUseByPlate.Count > 0) {
-			ImGui.TextDisabled($"{result.InUseByPlate.Count} piece(s) used by a glamour plate");
+			ImGui.TextDisabled($"{result.InUseByPlate.Count} piece(s) linked to a glamour plate");
 			if (ImGui.IsItemHovered())
 				ImGui.SetTooltip(
-					"Still packable. The game asks to confirm, and that is answered for you:\n\n  "
-					+ string.Join("\n  ", System.Linq.Enumerable.Take(result.InUseByPlate, 12)));
+					"Still packable; confirmation prompts are handled automatically.\n\n  "
+					+ string.Join("\n  ", result.InUseByPlate.Take(12)));
 		}
 
 		var now = Environment.TickCount64;
@@ -259,55 +342,44 @@ internal sealed unsafe class DresserOverlay {
 		var free = this.freeBagSlots;
 		var room = free >= this.freeSlotsNeeded;
 
-		if (room) {
-			ImGui.TextDisabled($"needs {this.freeSlotsNeeded} free bag slot(s), you have {free}");
-		}
-		else {
-			ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.75f, 0.35f, 1f));
-			ImGui.TextUnformatted($"needs {this.freeSlotsNeeded} free bag slot(s), you have {free}");
-			ImGui.PopStyleColor();
-		}
+		if (room)
+			ImGui.TextDisabled($"Needs {this.freeSlotsNeeded} free bag slot(s) ({free} available)");
+		else
+			ImGui.TextColored(Neon.Amber, $"Needs {this.freeSlotsNeeded} free bag slot(s) ({free} available)");
 
-		foreach (var (item, dye) in this.expensiveDyes) {
-			ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.75f, 0.35f, 1f));
-			ImGui.TextUnformatted($"would destroy the {dye} on {item}");
-			ImGui.PopStyleColor();
-		}
+		foreach (var (item, dye) in this.expensiveDyes)
+			ImGui.TextColored(Neon.Amber, $"Would destroy {dye} on {item}");
 
 		if (result.SkippedDyed > 0)
-			ImGui.TextDisabled($"{result.SkippedDyed} dyed piece(s) left alone");
-
-		var skipDyed = Plugin.Config.DresserSkipDyed;
-		if (ImGui.Checkbox("Leave dyed pieces alone", ref skipDyed)) {
-			Plugin.Config.DresserSkipDyed = skipDyed;
-			Plugin.Config.Save();
-			this.feature.Run(quiet: true);
-		}
-		if (ImGui.IsItemHovered())
-			ImGui.SetTooltip(
-				"Packing an item into an outfit destroys its dye.\n\n"
-				+ "Most people at this point do not mind. Tick this if you would rather\n"
-				+ "deal with the dyed ones yourself.");
+			ImGui.TextDisabled($"{result.SkippedDyed} dyed piece(s) skipped");
 
 		ImGui.Spacing();
+		var skipDyed = Plugin.Config.DresserSkipDyed;
+		if (Chrome.ToggleRow("##dresser_skip_dyed", "Skip dyed pieces", ref skipDyed,
+			    "Packing an item into an outfit removes its dye. Enable to skip dyed items.")) {
+			Plugin.Config.DresserSkipDyed = skipDyed;
+			Plugin.Config.Save();
+			this.userResized = false;
+			this.appliedHeight = 0f;
+			this.feature.Run(quiet: true);
+		}
 
+		ImGui.Spacing();
 		if (DresserPacker.Enabled) {
-			if (!room) ImGui.BeginDisabled();
-			if (Accent.Button("Pack them", Accent.Amber)) this.feature.Packer.Start(result);
-			if (!room) ImGui.EndDisabled();
-			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip(
-					"Takes a few minutes. Keep this window open; it stops if you close it.\n\n"
-					+ "Undo any of it by right-clicking an outfit and choosing Restore Item.");
+			if (Chrome.NeonButton("Pack Outfits##dresser_pack", Neon.Amber, primary: room, disabled: !room))
+				this.feature.Packer.Start(result);
+			if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+				ImGui.SetTooltip(room
+					? "Keep the dresser open while packing. Right-click any outfit later to restore individual items."
+					: "Free up bag space before packing.");
 		}
 		else {
-
-			ImGui.TextDisabled("Packing is off in this build. See the tab for why.");
+			ImGui.TextDisabled("Packing is disabled in this build.");
 		}
 
 		foreach (var why in packer.Skipped) {
-			ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.75f, 0.35f, 1f));
-			ImGui.TextWrapped($"• {why}");
+			ImGui.PushStyleColor(ImGuiCol.Text, Neon.Amber);
+			ImGui.TextWrapped($"- {why}");
 			ImGui.PopStyleColor();
 		}
 
@@ -315,6 +387,8 @@ internal sealed unsafe class DresserOverlay {
 			ImGui.Spacing();
 			ImGui.TextDisabled(done);
 		}
+
+		Chrome.EndCard();
 	}
 
 	private static bool TryGetFooterAnchor(out Vector2 anchor) {

@@ -6,8 +6,7 @@ namespace DeserokUtils.Input;
 
 internal static class KeybindsTab {
 	public static string TabTitle => "Keybinds";
-
-	public static string Summary => "Every key this plugin listens for, and what it is bound to.";
+	public static string Summary => "Global keybinds for opening and controlling DeserokUtils.";
 
 	public static void Draw(KeybindWatcher watcher, IReadOnlySet<string>? except = null) {
 		var shown = 0;
@@ -26,17 +25,9 @@ internal static class KeybindsTab {
 		}
 
 		if (shown == 0)
-			ImGui.TextDisabled("Every key belongs to a tweak; set them on the tweak itself.");
+			ImGui.TextDisabled("All feature keybinds are configured on their own cards.");
 
-		ImGui.Separator();
-		ImGui.TextWrapped(
-			"Bound keys are read directly and do not use a hotbar slot. That also makes them the only "
-			+ "way to press something during a conversation, when the hotbar is locked.");
 		ImGui.Spacing();
-
-		ImGui.TextWrapped(
-			"Holding a key repeats it at its own rate rather than firing once per frame, so a key "
-			+ "repeater and a held finger behave the same. Actions that make no sense repeated, like "
-			+ "draw and sheathe, fire once however long you hold them.");
+		ImGui.TextDisabled("Keybinds are read directly without using a hotbar slot, so they work during dialogue.");
 	}
 }

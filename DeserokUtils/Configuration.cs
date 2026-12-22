@@ -79,13 +79,13 @@ public sealed class Configuration: IPluginConfiguration {
 
 	public int Version { get; set; } = 1;
 
-	public const int CurrentVersion = 6;
+	public const int CurrentVersion = 7;
 
 	private const ObjectCreationHandling ReplaceList = ObjectCreationHandling.Replace;
 
 	public bool Verbose { get; set; } = false;
 
-	public uint UiAccentRgb { get; set; } = 0x3D87EB;
+	public uint UiAccentRgb { get; set; } = 0x00B4FF;
 
 	public int UiSize { get; set; } = 1;
 
@@ -381,9 +381,13 @@ public sealed class Configuration: IPluginConfiguration {
 			this.Verbose = false;
 		}
 
+		if (this.Version < 7 && this.UiAccentRgb == 0x3D87EB) {
+			this.UiAccentRgb = 0x00B4FF;
+		}
+
 		this.Version = CurrentVersion;
 		this.Save();
-		Plugin.Log.Information($"config migrated to v{CurrentVersion}: FATE rotations are now per-territory");
+		Plugin.Log.Information($"config migrated to v{CurrentVersion}");
 	}
 
 	public bool DresserSkipDyed { get; set; } = false;

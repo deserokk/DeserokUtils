@@ -242,7 +242,8 @@ internal sealed unsafe class DresserScan {
 		var plateItems = PlateItems();
 		var cabinet = Cabinet();
 
-		if (UIState.Instance()->Cabinet.IsCabinetLoaded()) {
+		var cabinetLoaded = UIState.Instance()->Cabinet.IsCabinetLoaded();
+		if (cabinetLoaded) {
 			foreach (var (_, cabinetRow) in cabinet) {
 				if (UIState.Instance()->Cabinet.IsItemInCabinet(cabinetRow))
 					result.ArmoireRows.Add(cabinetRow);
@@ -264,7 +265,7 @@ internal sealed unsafe class DresserScan {
 			else if (cabinet.TryGetValue(itemId, out var cabinetRow)) {
 				result.LoosePieceIds.Add(itemId);
 
-				if (UIState.Instance()->Cabinet.IsItemInCabinet(cabinetRow))
+				if (cabinetLoaded && UIState.Instance()->Cabinet.IsItemInCabinet(cabinetRow))
 					result.ArmoireDuplicate.Add(ItemName(itemId));
 				else
 				{
@@ -303,17 +304,19 @@ internal sealed unsafe class DresserScan {
 					var item = page->GetInventorySlot(slot);
 					if (item is null || item->ItemId == 0) continue;
 
-					if (cabinet.TryGetValue(item->ItemId, out var bagCabinetRow)
-					    && !UIState.Instance()->Cabinet.IsItemInCabinet(bagCabinetRow)) {
+					var pureId = DresserCache.PureItemId(item->ItemId);
+
+					if (cabinet.TryGetValue(pureId, out var bagCabinetRow)
+					    && !(cabinetLoaded && UIState.Instance()->Cabinet.IsItemInCabinet(bagCabinetRow))) {
 						result.ArmoireTransfer.Add(
-							(item->ItemId, bagCabinetRow, ItemName(item->ItemId)));
+							(pureId, bagCabinetRow, ItemName(pureId)));
 					}
 
-					if (!membership.ContainsKey(item->ItemId)) continue;
+					if (!membership.ContainsKey(pureId)) continue;
 
-					if (sets?.GetRowOrDefault(item->ItemId) is not null) continue;
+					if (sets?.GetRowOrDefault(pureId) is not null) continue;
 
-					loose.Add((FromBags, item->ItemId));
+					loose.Add((FromBags, pureId));
 					result.LooseInBags++;
 				}
 			}
@@ -335,7 +338,7 @@ internal sealed unsafe class DresserScan {
 			var pieces = new List<(uint, uint, string, int)>();
 
 			foreach (var (index, itemId) in unique) {
-				if (claimed.Contains(index)) continue;
+				if (claimed.Contains(itemId)) continue;
 				if (!membership.TryGetValue(itemId, out var belongsTo)) continue;
 
 				foreach (var (setItemId, slot) in belongsTo) {
@@ -346,7 +349,7 @@ internal sealed unsafe class DresserScan {
 						continue;
 
 					pieces.Add((index, itemId, ItemName(itemId), slot));
-					claimed.Add(index);
+					claimed.Add(itemId);
 					break;
 				}
 			}
@@ -418,7 +421,7 @@ internal sealed unsafe class DresserScan {
 		var grouped = new Dictionary<uint, List<(uint, uint, string, int)>>();
 
 		foreach (var (index, itemId) in unique) {
-			if (claimed.Contains(index)) continue;
+			if (claimed.Contains(itemId)) continue;
 			if (!membership.TryGetValue(itemId, out var belongsTo)) continue;
 
 			var choice = belongsTo.Find(b => !alreadyPacked.Contains(b.SetItemId));

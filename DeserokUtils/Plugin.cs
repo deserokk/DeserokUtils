@@ -65,6 +65,7 @@ public sealed class Plugin: IDalamudPlugin {
 	internal static IKeyState Keys { get; private set; } = null!;
 	internal static ITextureProvider Textures { get; private set; } = null!;
 	internal static Configuration Config { get; private set; } = null!;
+	internal static Configuration? UiConfig => Config;
 
 	internal static bool Verbose {
 		get => Config?.Verbose ?? false;
@@ -357,10 +358,7 @@ public sealed class Plugin: IDalamudPlugin {
 			entries, this.fonts, owned => Input.KeybindsTab.Draw(this.keybinds, owned));
 		this.windows.AddWindow(this.optionsWindow);
 
-		PluginInterface.UiBuilder.Draw += this.windows.Draw;
-		PluginInterface.UiBuilder.Draw += SampleImGuiState;
-		PluginInterface.UiBuilder.Draw += () => this.dresserOverlay?.Draw();
-		PluginInterface.UiBuilder.Draw += this.fanfare.DrawFileDialogs;
+		PluginInterface.UiBuilder.Draw += this.DrawUi;
 		PluginInterface.UiBuilder.OpenMainUi += this.OpenMain;
 		PluginInterface.UiBuilder.OpenConfigUi += this.OpenMain;
 
@@ -411,6 +409,14 @@ public sealed class Plugin: IDalamudPlugin {
 		Commands.AddHandler("/dsu", new CommandInfo(this.OnPluginCommand) {
 			HelpMessage = "Open the utilities window. /dsu help lists the rest.",
 		});
+	}
+
+	private void DrawUi() {
+		this.fonts.Tick();
+		this.windows.Draw();
+		SampleImGuiState();
+		this.dresserOverlay?.Draw();
+		this.fanfare.DrawFileDialogs();
 	}
 
 	private static void SampleImGuiState() =>
@@ -515,9 +521,7 @@ public sealed class Plugin: IDalamudPlugin {
 		Commands.RemoveHandler("/dsu");
 		Commands.RemoveHandler("/dsufanfare");
 
-		PluginInterface.UiBuilder.Draw -= this.windows.Draw;
-		PluginInterface.UiBuilder.Draw -= SampleImGuiState;
-		PluginInterface.UiBuilder.Draw -= this.fanfare.DrawFileDialogs;
+		PluginInterface.UiBuilder.Draw -= this.DrawUi;
 		PluginInterface.UiBuilder.OpenMainUi -= this.OpenMain;
 		PluginInterface.UiBuilder.OpenConfigUi -= this.OpenMain;
 		this.windows.RemoveAllWindows();

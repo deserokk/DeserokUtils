@@ -1,68 +1,66 @@
 using System;
-
 using Dalamud.Interface.GameFonts;
 using Dalamud.Interface.ManagedFontAtlas;
-using Dalamud.Interface.Utility;
 
 namespace DeserokUtils.UI;
 
-internal sealed class Fonts: IDisposable {
-	private IFontHandle? title;
-	private IFontHandle? body;
-	private IFontHandle? label;
-	private IFontHandle? icons;
+internal sealed class Fonts : IDisposable
+{
+    private IFontHandle? title;
+    private IFontHandle? body;
+    private IFontHandle? label;
+    private IFontHandle? icons;
 
-	private float built;
+    private float built;
 
-	public IFontHandle Title => this.Text(ref this.title, 16f);
+    public IFontHandle Title => Text(ref title, 16f);
+    public IFontHandle Body => Text(ref body, 14f);
+    public IFontHandle Label => Text(ref label, 11f);
+    public IFontHandle Icons => Icon(ref icons, 15f);
 
-	public IFontHandle Body => this.Text(ref this.body, 13f);
+    public void Tick()
+    {
+        var scale = Chrome.Scale;
+        if (Math.Abs(scale - built) < 0.01f) return;
 
-	public IFontHandle Label => this.Text(ref this.label, 11f);
+        built = scale;
+        Drop();
+    }
 
-	public IFontHandle Icons => this.Icon(ref this.icons, 13f);
+    private static IFontHandle Text(ref IFontHandle? slot, float px)
+    {
+        slot ??= Plugin.PluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(
+            e => e.OnPreBuild(tk =>
+            {
+                var face = tk.AddDalamudDefaultFont(px * Chrome.Scale);
+                tk.AddGameGlyphs(
+                    new GameFontStyle(GameFontFamily.Axis, px * Chrome.Scale), null, face);
+            }));
 
-	public void Tick() {
+        return slot;
+    }
 
-		var scale = Chrome.TextScale;
-		if (Math.Abs(scale - this.built) < 0.01f)
-			return;
+    private static IFontHandle Icon(ref IFontHandle? slot, float px)
+    {
+        slot ??= Plugin.PluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(
+            e => e.OnPreBuild(tk =>
+                tk.AddFontAwesomeIconFont(
+                    new SafeFontConfig { SizePx = px * Chrome.Scale })));
 
-		this.built = scale;
-		this.Drop();
-	}
+        return slot;
+    }
 
-	private IFontHandle Text(ref IFontHandle? slot, float px) {
-		slot ??= Plugin.PluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(
-			e => e.OnPreBuild(tk => {
-				var face = tk.AddDalamudDefaultFont(px * Chrome.TextScale);
+    private void Drop()
+    {
+        title?.Dispose();
+        body?.Dispose();
+        label?.Dispose();
+        icons?.Dispose();
+        title = null;
+        body = null;
+        label = null;
+        icons = null;
+    }
 
-				tk.AddGameGlyphs(
-					new GameFontStyle(GameFontFamily.Axis, px * Chrome.TextScale), null, face);
-			}));
-
-		return slot;
-	}
-
-	private IFontHandle Icon(ref IFontHandle? slot, float px) {
-		slot ??= Plugin.PluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(
-			e => e.OnPreBuild(tk =>
-				tk.AddFontAwesomeIconFont(
-					new SafeFontConfig { SizePx = px * Chrome.TextScale })));
-
-		return slot;
-	}
-
-	private void Drop() {
-		this.title?.Dispose();
-		this.body?.Dispose();
-		this.label?.Dispose();
-		this.icons?.Dispose();
-		this.title = null;
-		this.body = null;
-		this.label = null;
-		this.icons = null;
-	}
-
-	public void Dispose() => this.Drop();
+    public void Dispose() => Drop();
 }
