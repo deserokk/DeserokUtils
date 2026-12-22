@@ -13,6 +13,8 @@ internal sealed class FcBuffsFeature: IDisposable {
 	private readonly FcBuffPolicy policy = new();
 	private readonly FcActionActivator activator = new();
 
+	private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(4);
+
 	private DateTime lastCheck = DateTime.MinValue;
 
 	private readonly Dictionary<string, string> stockLabels = new(StringComparer.OrdinalIgnoreCase);
@@ -50,7 +52,7 @@ internal sealed class FcBuffsFeature: IDisposable {
 		if (!Plugin.Config.FcBuffsEnabled || this.activator.Busy)
 			return;
 
-		if (DateTime.UtcNow - this.lastCheck < TimeSpan.FromSeconds(Math.Clamp(Plugin.Config.FcBuffCheckSeconds, 5, 600)))
+		if (DateTime.UtcNow - this.lastCheck < PollInterval)
 			return;
 		this.lastCheck = DateTime.UtcNow;
 
@@ -66,20 +68,26 @@ internal sealed class FcBuffsFeature: IDisposable {
 		if (!FcBuffPolicy.InSafePlace())
 			return;
 
-		var wanted = this.policy.AllToActivate();
-		if (wanted.Count == 0)
+		int free = this.policy.FreeSlots();
+		if (free <= 0)
 			return;
 
-		foreach (string w in wanted)
-			this.policy.RecordAttempt(w);
-		this.activator.Begin(wanted);
+		var candidates = this.policy.AllCandidates();
+		if (candidates.Count == 0)
+			return;
+
+		this.activator.Begin(candidates, free);
 	}
 
 	private void FinishActivation() {
 		string action = this.activator.WantedAction;
 
+		var snapshot = FcBuffReader.ReadStockSnapshot();
 		foreach (string done in this.activator.Completed) {
-			int left = FcBuffReader.RowsHolding(done).Count;
+			this.policy.RecordAttempt(done);
+			int left = snapshot is not null && snapshot.TryGetValue(FcBuffReader.NormaliseName(done), out var info)
+				? info.Count
+				: FcBuffReader.RowsHolding(done).Count;
 
 			if (left == 0)
 				Plugin.Announce($"That was the last {done} -- none left in the FC stock.");
@@ -89,12 +97,17 @@ internal sealed class FcBuffsFeature: IDisposable {
 				Plugin.Diag($"FcBuffs: {done} refreshed, {left} left.");
 		}
 
-		if (this.activator.Step == ActivationStep.Failed) {
+		foreach (string missing in this.activator.OutOfStock) {
+			this.policy.RecordAttempt(missing);
+			Plugin.Announce($"Tried to refresh {missing} -- nothing left in the FC stock.");
+		}
 
+		if (this.activator.Step == ActivationStep.Failed) {
+			this.policy.RecordAttempt(action);
 			if (this.activator.FailureReason.Contains("no \"", StringComparison.Ordinal))
 				Plugin.Announce($"Tried to refresh {action} -- nothing left in the FC stock.");
 			else
-				Plugin.Chat.PrintError($"[FcBuffs] could not refresh {action}: {this.activator.FailureReason}");
+				Plugin.Log.Warning($"FcBuffs: could not refresh {action}: {this.activator.FailureReason}");
 		}
 
 		this.activator.Reset();
@@ -206,9 +219,15 @@ internal sealed class FcBuffsFeature: IDisposable {
 			return;
 		}
 
+		int free = Math.Max(0, FcBuffPolicy.MaxActive - active.Count);
+		if (free <= 0) {
+			Plugin.Chat.Print("[FcBuffs] both FC buff slots are already active.");
+			return;
+		}
+
 		Plugin.Chat.Print(
-			$"[FcBuffs] activating {string.Join(", ", wanted)}...");
-		this.activator.Begin(wanted);
+			$"[FcBuffs] activating {string.Join(", ", wanted.Take(free))}...");
+		this.activator.Begin(wanted, free);
 	}
 
 	private static void DumpStrings() {
@@ -327,9 +346,11 @@ internal sealed class FcBuffsFeature: IDisposable {
 
 	public void DrawTab() {
 		var cfg = Plugin.Config;
+		var s = UI.Chrome.Scale;
 
-		Section("Buffs to keep up");
-		ImGui.TextWrapped("Picked from the game's own company action list, so the names are never typed in.");
+		UI.Chrome.SectionLabel("Priority Order");
+		ImGui.Spacing();
+		ImGui.TextDisabled("Fills open FC buff slots from top to bottom using the highest tier in stock.");
 		ImGui.Spacing();
 
 		var families = this.Families();
@@ -338,30 +359,30 @@ internal sealed class FcBuffsFeature: IDisposable {
 		if (DateTime.UtcNow - this.lastStockRead > TimeSpan.FromMilliseconds(500)) {
 			this.lastStockRead = DateTime.UtcNow;
 			this.stockLabels.Clear();
-			this.stockReadable = FcBuffReader.InactiveCount() is not null;
-			foreach (var (a, norm) in families) {
-				var rows = FcBuffReader.RowsHolding(a.Name);
-				if (rows.Count == 0)
-					continue;
-				string best = rows.OrderByDescending(r => r.Tier).First().Text;
-
-				this.stockLabels[norm] = $"{rows.Count}x, best: {best}";
+			var snapshot = FcBuffReader.ReadStockSnapshot();
+			this.stockReadable = snapshot is not null;
+			if (snapshot is not null) {
+				foreach (var (norm, info) in snapshot)
+					this.stockLabels[norm] = $"{info.Count}x · best: {info.BestText}";
 			}
 		}
 
 		int remove = -1;
+		float labelW = 86f * s;
+		float comboW = 240f * s;
+		float delBox = MathF.Round(24f * s);
 
 		for (int i = 0; i < cfg.FcBuffActions.Count; i++) {
 			string chosen = cfg.FcBuffActions[i];
 
-			ImGui.TextUnformatted(i switch { 0 => "Primary", 1 => "Secondary", _ => "Then" });
-			ImGui.SameLine(90f);
+			ImGui.AlignTextToFramePadding();
+			ImGui.TextUnformatted(i switch { 0 => "Primary", 1 => "Secondary", _ => $"Fallback {i - 1}" });
+			ImGui.SameLine(labelW);
 
-			ImGui.SetNextItemWidth(240f);
+			ImGui.SetNextItemWidth(comboW);
 			if (ImGui.BeginCombo($"##fcb_pick{i}", chosen)) {
 				string chosenKey = FcBuffReader.NormaliseName(chosen);
 				foreach (var (a, norm) in families) {
-
 					bool taken = false;
 					for (int n = 0; n < this.chosenNorm.Count; n++) {
 						if (n != i && this.chosenNorm[n] == norm) {
@@ -383,17 +404,20 @@ internal sealed class FcBuffsFeature: IDisposable {
 				ImGui.EndCombo();
 			}
 
-			ImGui.SameLine();
+			ImGui.SameLine(0f, 8f * s);
+			if (UI.Chrome.IconPill($"##fcb_del{i}", Dalamud.Interface.FontAwesomeIcon.Times, delBox, UI.Neon.Red, subtle: true))
+				remove = i;
+			if (ImGui.IsItemHovered())
+				ImGui.SetTooltip("Remove");
+
+			ImGui.SameLine(0f, 8f * s);
+			ImGui.AlignTextToFramePadding();
 			if (this.stockLabels.TryGetValue(FcBuffReader.NormaliseName(chosen), out string? stock))
 				ImGui.TextDisabled(stock);
 			else if (!this.stockReadable)
-				ImGui.TextDisabled("open the FC window");
+				ImGui.TextDisabled("open FC window to read stock");
 			else
-				ImGui.TextDisabled("none in stock");
-
-			ImGui.SameLine();
-			if (ImGui.SmallButton($"x##fcb_del{i}"))
-				remove = i;
+				ImGui.TextColored(UI.Neon.Amber, "out of stock");
 		}
 
 		if (remove >= 0) {
@@ -402,18 +426,18 @@ internal sealed class FcBuffsFeature: IDisposable {
 			this.RefreshChosen(cfg.FcBuffActions, families);
 		}
 
-		if (this.unchosen.Count > 0 && ImGui.Button("+##fcb_add")) {
+		ImGui.Spacing();
+		if (this.unchosen.Count > 0 && UI.Chrome.NeonButton("+ Add Buff##fcb_add", UI.Neon.Accent)) {
 			cfg.FcBuffActions.Add(this.unchosen[0].Name);
 			cfg.Save();
 			this.RefreshChosen(cfg.FcBuffActions, families);
 		}
 
 		if (cfg.FcBuffActions.Count > FcBuffPolicy.MaxActive) {
+			ImGui.Spacing();
 			ImGui.TextDisabled(
-				$"Only {FcBuffPolicy.MaxActive} can be up at once. The rest are used when one of those"
-				+ " has run out of stock.");
+				$"Up to {FcBuffPolicy.MaxActive} buffs can be active at once. Additional entries act as fallbacks when stock runs out.");
 		}
-
 	}
 
 	private List<(FcAction Action, string Norm)> Families() {
@@ -454,13 +478,6 @@ internal sealed class FcBuffsFeature: IDisposable {
 			if (!this.chosenNorm.Contains(norm))
 				this.unchosen.Add(a);
 		}
-	}
-
-	private static void Section(string title) {
-		ImGui.Spacing();
-		ImGui.Separator();
-		ImGui.TextDisabled(title);
-		ImGui.Spacing();
 	}
 
 	public void Dispose() {

@@ -15,8 +15,6 @@ internal static class FcBuffReader {
 
 	private static List<FcAction>? knownActions;
 
-	private static readonly Dictionary<string, List<uint>> territoryCache = new(StringComparer.OrdinalIgnoreCase);
-
 	public static List<FcAction> KnownActions() {
 		if (knownActions is not null)
 			return knownActions;
@@ -138,6 +136,39 @@ internal static class FcBuffReader {
 		return rows;
 	}
 
+	public static Dictionary<string, (int Count, int BestTier, string BestText)>? ReadStockSnapshot() {
+		int? count = InactiveCount();
+		if (count is null) {
+			if (countWasReadable)
+				Plugin.Diag("FcBuffs: inactive count unreadable (FC action window shut?).");
+			countWasReadable = false;
+			return null;
+		}
+
+		countWasReadable = true;
+		var snapshot = new Dictionary<string, (int Count, int BestTier, string BestText)>(StringComparer.OrdinalIgnoreCase);
+
+		for (int row = 0; row < count.Value; row++) {
+			string? text = ReadListEntry(row);
+			if (string.IsNullOrEmpty(text))
+				continue;
+
+			string norm = NormaliseName(text);
+			int tier = TierOf(text);
+
+			if (snapshot.TryGetValue(norm, out var cur)) {
+				snapshot[norm] = tier > cur.BestTier
+					? (cur.Count + 1, tier, text)
+					: (cur.Count + 1, cur.BestTier, cur.BestText);
+			}
+			else {
+				snapshot[norm] = (1, tier, text);
+			}
+		}
+
+		return snapshot;
+	}
+
 	public static (int Row, int Tier, string Text)? BestRowFor(string family) {
 		var rows = RowsHolding(family);
 		if (rows.Count == 0)
@@ -219,27 +250,6 @@ internal static class FcBuffReader {
 		return (territory, lastPlaceName);
 	}
 
-	public static List<uint> ResolveTerritories(string placeName) {
-		if (string.IsNullOrWhiteSpace(placeName))
-			return new List<uint>();
-
-		if (territoryCache.TryGetValue(placeName, out var cached))
-			return cached;
-
-		var found = new List<uint>();
-		var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>();
-		if (sheet is not null) {
-			foreach (var row in sheet) {
-				string name = row.PlaceName.ValueNullable?.Name.ExtractText() ?? string.Empty;
-				if (name.Length > 0 && string.Equals(name, placeName, StringComparison.OrdinalIgnoreCase))
-					found.Add(row.RowId);
-			}
-		}
-
-		territoryCache[placeName] = found;
-		return found;
-	}
-
 	private static readonly string[] TierSuffixes = { " III", " II", " IV", " I" };
 
 	internal static string NormaliseName(string name) {
@@ -286,32 +296,27 @@ internal static class FcBuffReader {
 		return map;
 	}
 
-	public static HashSet<string> ActiveFamilies() {
-		var result = new HashSet<string>();
+	public static void FillActiveFamilies(HashSet<string> result) {
+		result.Clear();
 		var me = Plugin.Objects.LocalPlayer;
 		if (me is null)
-			return result;
+			return;
 
 		var map = StatusFamilies();
 		foreach (var s in me.StatusList) {
 			if (s is not null && s.StatusId != 0 && map.TryGetValue(s.StatusId, out string? family))
 				result.Add(family);
 		}
+	}
+
+	public static HashSet<string> ActiveFamilies() {
+		var result = new HashSet<string>();
+		FillActiveFamilies(result);
 		return result;
 	}
 
 	public static List<PlayerStatus> ActiveStatuses() {
 		var known = KnownActions().Select(a => NormaliseName(a.Name)).ToHashSet();
 		return PlayerStatuses().Where(s => known.Contains(NormaliseName(s.Name))).ToList();
-	}
-
-	public static List<(FcAction Action, PlayerStatus Status)> ActiveFcBuffs() {
-		var actions = KnownActions();
-		var statuses = PlayerStatuses();
-
-		return (from st in statuses
-				join ac in actions
-					on NormaliseName(st.Name) equals NormaliseName(ac.Name)
-				select (ac, st)).ToList();
 	}
 }

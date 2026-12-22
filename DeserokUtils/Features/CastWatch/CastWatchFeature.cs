@@ -20,6 +20,9 @@ internal sealed class CastWatchFeature: IDisposable {
 		+ "/wait 1\n"
 		+ "/ifwatch /p Nascent Flash on {who}";
 
+	private static readonly System.Text.RegularExpressions.Regex WhoPattern =
+		new(@"\{who\}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
 	public CastWatchFeature() {
 		Plugin.Commands.AddHandler("/watch", new CommandInfo(this.OnWatch) {
 			HelpMessage = "Arm a watch on an action, for use above an /ac in a macro.",
@@ -54,18 +57,20 @@ internal sealed class CastWatchFeature: IDisposable {
 		}
 
 		if (!this.watcher.Available) {
-			Plugin.Chat.PrintError("[CastWatch] the UseAction hook is not installed -- /watch cannot work. See /xllog.");
+			Plugin.Log.Warning("CastWatch: UseAction hook is not installed; /watch cannot run.");
+			Plugin.Diag("CastWatch: UseAction hook is not installed.");
 			return;
 		}
 
 		var resolved = Resolve(name);
 		if (resolved is null) {
-
 			string near = Features.ItemUse.ItemLookup.Suggest(name)
 				?? Features.IfMouseover.ActionLookup.Suggest(name)
 				?? string.Empty;
-			Plugin.Chat.PrintError($"[CastWatch] no player action or usable item named \"{name}\". Nothing armed."
-				+ (near.Length > 0 ? $" Did you mean \"{near}\"?" : string.Empty));
+			var msg = $"CastWatch: no player action or usable item named \"{name}\"."
+				+ (near.Length > 0 ? $" Did you mean \"{near}\"?" : string.Empty);
+			Plugin.Log.Warning(msg);
+			Plugin.Diag(msg);
 			return;
 		}
 
@@ -81,13 +86,15 @@ internal sealed class CastWatchFeature: IDisposable {
 		string payload = arguments.Trim();
 
 		if (!this.watcher.Armed) {
-			Plugin.Chat.PrintError("[CastWatch] /ifwatch with nothing armed -- is there a /watch line above it? Macro NOT cancelled.");
+			Plugin.Log.Warning("CastWatch: /ifwatch called with nothing armed (missing /watch line).");
+			Plugin.Diag("CastWatch: /ifwatch with nothing armed.");
 			return;
 		}
 
 		if (!this.watcher.ArmIsLive) {
 			this.watcher.Disarm();
-			Plugin.Chat.PrintError($"[CastWatch] the watch expired after {ActionWatcher.Expiry.TotalSeconds:0}s. Macro NOT cancelled.");
+			Plugin.Log.Information($"CastWatch: watch expired after {ActionWatcher.Expiry.TotalSeconds:0}s.");
+			Plugin.Diag($"CastWatch: watch expired after {ActionWatcher.Expiry.TotalSeconds:0}s.");
 			return;
 		}
 
@@ -118,7 +125,9 @@ internal sealed class CastWatchFeature: IDisposable {
 			+ (sawAttempt ? "" : "  [no attempt seen at all]"));
 
 		if (!pass && filteredOut > 0) {
-			Plugin.Chat.Print($"[CastWatch] {watched} went off, but not to a target matching --{filter.ToString().ToLowerInvariant()}.");
+			var msg = $"CastWatch: {watched} went off, but did not match --{filter.ToString().ToLowerInvariant()}.";
+			Plugin.Log.Information(msg);
+			Plugin.Diag(msg);
 		}
 
 		if (pass) {
@@ -142,99 +151,81 @@ internal sealed class CastWatchFeature: IDisposable {
 	}
 
 	public void DrawTab() {
-		ImGui.TextWrapped("Gate a macro line on whether an action actually went off.");
+		var s = UI.Chrome.Scale;
+
+		ImGui.TextWrapped("Run a macro follow-up line only if the watched action or item actually went off.");
 		ImGui.Spacing();
 
-		Section("Right now");
-		if (!this.watcher.Available) {
-			ImGui.TextColored(new Vector4(1f, 0.4f, 0.4f, 1f),
-				"The UseAction hook is NOT installed. Nothing will ever fire. See /xllog.");
-		}
-		else if (!this.watcher.Armed) {
-			ImGui.TextDisabled("nothing armed");
-		}
-		else {
-			ImGui.Text($"watching: {this.watcher.WatchedName}");
-			ImGui.SameLine();
-			if (!this.watcher.ArmIsLive)
-				ImGui.TextColored(new Vector4(1f, 0.7f, 0.2f, 1f), "(expired)");
-			else if (this.watcher.Fired)
-				ImGui.TextColored(new Vector4(0.4f, 1f, 0.4f, 1f), "(fired)");
-			else
-				ImGui.TextDisabled($"({this.watcher.Attempts} attempts, none accepted yet)");
-		}
-
-		Section("Commands");
+		UI.Chrome.SectionLabel("Commands");
+		ImGui.Spacing();
 		if (ImGui.BeginTable("castwatch_cmds", 2,
 			ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp)) {
-			ImGui.TableSetupColumn("command", ImGuiTableColumnFlags.WidthFixed, 200f);
-			ImGui.TableSetupColumn("what it does");
+			ImGui.TableSetupColumn("Command", ImGuiTableColumnFlags.WidthFixed, 190f * s);
+			ImGui.TableSetupColumn("Effect");
 			ImGui.TableHeadersRow();
 
-			Row("/watch <action>", "Arm a watch. Put it above the /ac. Quotes optional. Usable items work too (Phoenix Down).");
-			Row("/watch", "Report what is armed.");
-			Row("/watch off", "Disarm.");
-			Row("/ifwatch <command>", "Run that command ONLY if the action went off.");
-			Row("/ifwatch", "No command: cancel the macro if the action did not go off.");
+			Row("/watch <name> [flag]", "Arm a watch before /ac or /dsuitem. Quotes optional.");
+			Row("/watch off", "Clear the active watch.");
+			Row("/ifwatch <command>", "Run <command> only if the watched action fired.");
+			Row("/ifwatch", "Cancel the rest of the macro if the action did not fire.");
 
 			ImGui.EndTable();
 		}
 
-		Section("Target filters");
-		ImGui.TextWrapped("Add one to /watch to say WHO has to receive it for the callout to count:");
+		ImGui.Spacing();
+		UI.Chrome.SectionLabel("Target Filters");
 		ImGui.Spacing();
 		if (ImGui.BeginTable("castwatch_filters", 2,
 			ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp)) {
-			ImGui.TableSetupColumn("flag", ImGuiTableColumnFlags.WidthFixed, 200f);
-			ImGui.TableSetupColumn("counts when");
+			ImGui.TableSetupColumn("Flag", ImGuiTableColumnFlags.WidthFixed, 190f * s);
+			ImGui.TableSetupColumn("Matches when target is");
 			ImGui.TableHeadersRow();
 
-			Row("--any", "Anyone at all. The default when no flag is given.");
-			Row("--self", "It went to you.");
-			Row("--notself", "It went to anyone but you. Catches a self-redirect -- Aurora and friends quietly retarget to you when the mouseover is invalid.");
-			Row("--party", "It went to a party member other than you. NOT for out-of-party rezzes; use --notself there.");
+			Row("--any", "Anyone (default).");
+			Row("--self", "Yourself.");
+			Row("--notself", "Anyone other than yourself.");
+			Row("--party", "Another party member.");
 
 			ImGui.EndTable();
 		}
-		ImGui.Spacing();
-		ImGui.TextDisabled("/watch Aurora --notself");
-		ImGui.TextWrapped(
-			"Only exact tests are offered. Friendly/hostile guessed from object type puts pets, "
-			+ "chocobos and friendly NPCs in a grey zone, and a filter that is usually right is worse "
-			+ "than one that is not offered.");
 
-		Section("The {who} token");
-		ImGui.TextWrapped(
-			"Put {who} in the /ifwatch line and it becomes whoever actually received the action.");
 		ImGui.Spacing();
-		ImGui.TextDisabled("/ifwatch /p Aurora on {who}");
+		UI.Chrome.SectionLabel("{who} Token");
 		ImGui.Spacing();
-		ImGui.TextWrapped(
-			"This is the thing a vanilla macro cannot do: <mo> on the callout line is evaluated when "
-			+ "THAT line runs, so a fallback macro that fell through from <mo> to <2> would announce "
-			+ "your mouseover while someone else got the heal. Braces, not <who> -- angle brackets "
-			+ "collide with the game's own placeholders. If the name cannot be resolved it becomes "
-			+ "\"someone\" rather than eating the line.");
+		ImGui.TextWrapped("Use {who} inside /ifwatch to insert the name of the target that actually received the action.");
 
-		Section("Macro template");
+		ImGui.Spacing();
+		UI.Chrome.SectionLabel("Example");
+		ImGui.Spacing();
 		ImGui.TextUnformatted(Template);
-		if (ImGui.Button("Copy##castwatch"))
+		ImGui.Spacing();
+		if (UI.Chrome.NeonButton("Copy Example##castwatch", UI.Neon.Accent))
 			ImGui.SetClipboardText(Template);
-		ImGui.SameLine();
-		ImGui.TextDisabled("prefer the /ifwatch <command> form");
-
-		Section("Notes");
-		ImGui.BulletText("Works for instant casts and oGCDs, which have no cast bar to watch.");
-		ImGui.BulletText("A watch expires after 10s and is one-shot: /ifwatch disarms it.");
-		ImGui.BulletText("Arming again replaces the previous arm, so a double-press starts clean.");
-		ImGui.TextWrapped("It only ever runs a line you wrote. It cannot compose or send anything itself.");
 	}
 
-	private static void Section(string title) {
-		ImGui.Spacing();
-		ImGui.Separator();
-		ImGui.TextDisabled(title);
-		ImGui.Spacing();
+	public void DrawDiagnostics() {
+		if (!this.watcher.Available) {
+			ImGui.TextColored(UI.Neon.Red, "UseAction hook is not installed.");
+			UI.DiagLog.Row("UseAction hook", false, "not installed");
+			return;
+		}
+
+		UI.DiagLog.Row("UseAction hook", true, "ready");
+
+		if (!this.watcher.Armed) {
+			ImGui.TextDisabled("State: idle (nothing armed)");
+			UI.DiagLog.Line("state: idle");
+			return;
+		}
+
+		var status = !this.watcher.ArmIsLive
+			? "expired"
+			: this.watcher.Fired
+				? "fired"
+				: $"{this.watcher.Attempts} attempt(s), waiting";
+
+		ImGui.TextUnformatted($"Watching: {this.watcher.WatchedName} ({status})");
+		UI.DiagLog.Line($"watching: {this.watcher.WatchedName} ({status})");
 	}
 
 	private static void Row(string cmd, string what) {
@@ -243,8 +234,6 @@ internal sealed class CastWatchFeature: IDisposable {
 		ImGui.TextUnformatted(cmd);
 		ImGui.TableNextColumn();
 		ImGui.TextWrapped(what);
-
-		UI.DiagLog.Line($"{cmd}  {what}");
 	}
 
 	private static (string Remainder, TargetFilter Filter, bool Ok) ParseFilter(string input) {
@@ -264,7 +253,9 @@ internal sealed class CastWatchFeature: IDisposable {
 		};
 
 		if (filter is null) {
-			Plugin.Chat.PrintError($"[CastWatch] unknown filter \"--{flag}\". Use --self, --notself, --party or --any. Nothing armed.");
+			var msg = $"CastWatch: unknown filter \"--{flag}\". Use --self, --notself, --party or --any.";
+			Plugin.Log.Warning(msg);
+			Plugin.Diag(msg);
 			return (rest, TargetFilter.Any, false);
 		}
 
@@ -282,9 +273,7 @@ internal sealed class CastWatchFeature: IDisposable {
 			Plugin.Diag($"{{who}} could not be resolved (id 0x{whoId:X}); used \"someone\".");
 		}
 
-		return System.Text.RegularExpressions.Regex.Replace(
-			payload, @"\{who\}", name.Replace("$", "$$"),
-			System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+		return WhoPattern.Replace(payload, name.Replace("$", "$$"));
 	}
 
 	private static string StripQuotes(string s) {
@@ -298,8 +287,8 @@ internal sealed class CastWatchFeature: IDisposable {
 		uint? item = ResolveItemId(name);
 
 		if (actionIds.Count > 0 && item is not null) {
-			Plugin.Chat.PrintError(
-				$"[CastWatch] \"{name}\" is both an action ({actionIds.Count} id(s)) and an item ({item}). Watching the ACTION.");
+			Plugin.Log.Information(
+				$"CastWatch: \"{name}\" matches both an action ({actionIds.Count} id(s)) and an item ({item}); watching the action.");
 			return (ActionType.Action, actionIds);
 		}
 

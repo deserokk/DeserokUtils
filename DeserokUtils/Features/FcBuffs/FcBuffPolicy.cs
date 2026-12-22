@@ -10,7 +10,7 @@ namespace DeserokUtils.Features.FcBuffs;
 
 internal sealed class FcBuffPolicy {
 
-	private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(10);
+	private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(6);
 
 	private static readonly TimeSpan RetryCooldown = TimeSpan.FromMinutes(10);
 
@@ -107,31 +107,40 @@ internal sealed class FcBuffPolicy {
 
 	private HashSet<string> lastObserved = new();
 
-	public List<string> AllToActivate() {
+	public int FreeSlots()
+		=> !this.Settled ? 0 : Math.Max(0, MaxActiveBuffs - this.lastObserved.Count);
+
+	public List<string> AllCandidates() {
 		var result = new List<string>();
-		if (!this.Settled)
+		if (!this.Settled || this.FreeSlots() <= 0)
 			return result;
 
 		var active = this.lastObserved;
-
-		int free = MaxActiveBuffs - active.Count;
-		if (free <= 0)
-			return result;
+		var now = DateTime.UtcNow;
 
 		foreach (string wanted in Plugin.Config.FcBuffActions) {
 			if (wanted.Length == 0 || active.Contains(FcBuffReader.NormaliseName(wanted)))
 				continue;
 
 			if (this.lastAttempt.TryGetValue(wanted, out var when)
-				&& DateTime.UtcNow - when < RetryCooldown)
+				&& now - when < RetryCooldown)
 				continue;
 
 			result.Add(wanted);
-			if (result.Count >= free)
-				break;
 		}
 
 		return result;
+	}
+
+	public List<string> AllToActivate() {
+		int free = this.FreeSlots();
+		if (free <= 0)
+			return new List<string>();
+
+		var candidates = this.AllCandidates();
+		if (candidates.Count > free)
+			candidates.RemoveRange(free, candidates.Count - free);
+		return candidates;
 	}
 
 	private const int MaxActiveBuffs = 2;
