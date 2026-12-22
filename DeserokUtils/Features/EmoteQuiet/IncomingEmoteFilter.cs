@@ -10,6 +10,7 @@ namespace DeserokUtils.Features.EmoteQuiet;
 internal sealed class IncomingEmoteFilter: IDisposable {
 
 	private readonly Dictionary<string, DateTime> lastShown = new();
+	private readonly List<string> staleScratch = new();
 
 	private bool subscribed;
 
@@ -42,6 +43,17 @@ internal sealed class IncomingEmoteFilter: IDisposable {
 			if (left > TimeSpan.Zero)
 				yield return (key, left);
 		}
+	}
+
+	public int ActiveWindowCount() {
+		TimeSpan window = Window();
+		DateTime now = DateTime.UtcNow;
+		int count = 0;
+		foreach (var when in this.lastShown.Values) {
+			if (now - when < window)
+				count++;
+		}
+		return count;
 	}
 
 	private static TimeSpan Window() =>
@@ -88,8 +100,12 @@ internal sealed class IncomingEmoteFilter: IDisposable {
 
 	private void Sweep(DateTime now) {
 		TimeSpan window = Window();
-		var stale = this.lastShown.Where(kv => now - kv.Value >= window).Select(kv => kv.Key).ToList();
-		foreach (string key in stale)
+		this.staleScratch.Clear();
+		foreach (var (key, when) in this.lastShown) {
+			if (now - when >= window)
+				this.staleScratch.Add(key);
+		}
+		foreach (string key in this.staleScratch)
 			this.lastShown.Remove(key);
 
 		DateTime oldest = DateTime.MaxValue;
@@ -101,7 +117,7 @@ internal sealed class IncomingEmoteFilter: IDisposable {
 		this.sweptWindow = window;
 
 		if (Plugin.Verbose)
-			Plugin.Diag($"EmoteQuiet: swept {stale.Count} expired entries, {this.lastShown.Count} remain.");
+			Plugin.Diag($"EmoteQuiet: swept {this.staleScratch.Count} expired entries, {this.lastShown.Count} remain.");
 	}
 
 	public void Dispose() {

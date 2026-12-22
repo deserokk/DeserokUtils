@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Hooking;
 
+using DeserokUtils.UI;
+
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 
@@ -29,7 +31,9 @@ internal sealed unsafe class MacroIconFeature: IDisposable {
 
 	private const uint DefaultMacroIcon = 66001;
 
-	private readonly Dictionary<(int Set, uint Id), (string Signature, RaptureHotbarModule.HotbarSlotType Type, uint Row)> cache = new();
+	private static readonly string[] MiconVerbs = { "/macroicon ", "/micon " };
+
+	private readonly Dictionary<(int Set, uint Id), (ulong Signature, RaptureHotbarModule.HotbarSlotType Type, uint Row)> cache = new();
 
 	private int supplied;
 	private string lastSupplied = "none yet";
@@ -42,8 +46,24 @@ internal sealed unsafe class MacroIconFeature: IDisposable {
 		}
 
 		this.hook = Plugin.Interop.HookFromAddress<TryResolveMacroIconDelegate>(addr, this.Detour);
-		this.hook.Enable();
-		Plugin.Log.Information($"MacroIcons: hooked TryResolveMacroIcon at 0x{addr:X}");
+		this.SyncHook();
+		Plugin.Log.Information($"MacroIcons: hooked TryResolveMacroIcon at 0x{addr:X} (active: {this.hook.IsEnabled})");
+	}
+
+	public void SyncEnabled() {
+		this.cache.Clear();
+		this.SyncHook();
+	}
+
+	private void SyncHook() {
+		if (this.hook is null)
+			return;
+
+		bool want = Plugin.Config.MacroItemIcons || Plugin.Config.MacroNameIcons;
+		if (want && !this.hook.IsEnabled)
+			this.hook.Enable();
+		else if (!want && this.hook.IsEnabled)
+			this.hook.Disable();
 	}
 
 	private bool Detour(
@@ -92,17 +112,40 @@ internal sealed unsafe class MacroIconFeature: IDisposable {
 		if (macro is null)
 			return null;
 
-		string name = macro->Name.ToString();
-		string first = macro->Lines.Length > 0 ? macro->Lines[0].ToString() : string.Empty;
-		string signature = $"{name}|{first}|{macro->IconId}";
+		ulong signature = ComputeSignature(macro);
 
 		if (this.cache.TryGetValue((setId, macroId), out var cached) && cached.Signature == signature)
 			return cached.Type == RaptureHotbarModule.HotbarSlotType.Empty ? null : (cached.Type, cached.Row);
 
+		string name = macro->Name.ToString();
 		var answer = this.Compute(macro, name, setId, macroId);
 		this.cache[(setId, macroId)] = (signature,
 			answer?.Type ?? RaptureHotbarModule.HotbarSlotType.Empty, answer?.Row ?? 0);
 		return answer;
+	}
+
+	private static ulong ComputeSignature(RaptureMacroModule.Macro* macro) {
+		const ulong Offset = 14695981039346656037UL;
+		const ulong Prime = 1099511628211UL;
+
+		ulong hash = Offset;
+		HashBytes(ref hash, macro->Name.AsSpan(), Prime);
+		hash = (hash ^ 0xFFUL) * Prime;
+
+		var lines = macro->Lines;
+		for (int i = 0; i < lines.Length; i++) {
+			HashBytes(ref hash, lines[i].AsSpan(), Prime);
+			hash = (hash ^ 0xFEUL) * Prime;
+		}
+
+		hash = (hash ^ macro->IconId) * Prime;
+		hash = (hash ^ macro->MacroIconRowId) * Prime;
+		return hash;
+	}
+
+	private static void HashBytes(ref ulong hash, ReadOnlySpan<byte> span, ulong prime) {
+		foreach (byte b in span)
+			hash = (hash ^ b) * prime;
 	}
 
 	private (RaptureHotbarModule.HotbarSlotType Type, uint Row)? Compute(
@@ -156,12 +199,14 @@ internal sealed unsafe class MacroIconFeature: IDisposable {
 			return (RaptureHotbarModule.HotbarSlotType.Action, action.Id);
 		}
 
-		string near = ItemUse.ItemLookup.Suggest(name)
-			?? IfMouseover.ActionLookup.Suggest(name)
-			?? string.Empty;
-		Plugin.Diag($"MacroIcons: macro {setId}/{macroId} \"{name}\" -- no /micon, IconId {macro->IconId}, "
-			+ $"and the name matches no action or usable item."
-			+ (near.Length > 0 ? $" Closest is \"{near}\"." : string.Empty));
+		if (Plugin.Verbose) {
+			string near = ItemUse.ItemLookup.Suggest(name)
+				?? IfMouseover.ActionLookup.Suggest(name)
+				?? string.Empty;
+			Plugin.Diag($"MacroIcons: macro {setId}/{macroId} \"{name}\" -- no /micon, IconId {macro->IconId}, "
+				+ $"and the name matches no action or usable item."
+				+ (near.Length > 0 ? $" Closest is \"{near}\"." : string.Empty));
+		}
 		return null;
 	}
 
@@ -172,8 +217,7 @@ internal sealed unsafe class MacroIconFeature: IDisposable {
 	}
 
 	private static (string Icon, string? Category)? ParseMicon(string line) {
-		string[] verbs = { "/macroicon ", "/micon " };
-		foreach (string verb in verbs) {
+		foreach (string verb in MiconVerbs) {
 			if (!line.StartsWith(verb, StringComparison.OrdinalIgnoreCase))
 				continue;
 
@@ -199,26 +243,27 @@ internal sealed unsafe class MacroIconFeature: IDisposable {
 
 	public void DrawTab() {
 		bool items = Plugin.Config.MacroItemIcons;
-		if (ImGui.Checkbox("Let /micon name an item", ref items)) {
+		if (Chrome.ToggleRow("##macroItemIcons", "Let /micon name an item", ref items)) {
 			Plugin.Config.MacroItemIcons = items;
 			Plugin.Config.Save();
-			this.cache.Clear();
+			this.SyncEnabled();
 		}
 		ImGui.TextDisabled("    /micon \"Phoenix Down\"  or  /micon \"Phoenix Down\" item");
+		ImGui.Spacing();
 
 		bool names = Plugin.Config.MacroNameIcons;
-		if (ImGui.Checkbox("Use the macro's name when it has no /micon", ref names)) {
+		if (Chrome.ToggleRow("##macroNameIcons", "Use the macro's name when it has no /micon", ref names)) {
 			Plugin.Config.MacroNameIcons = names;
 			Plugin.Config.Save();
-			this.cache.Clear();
+			this.SyncEnabled();
 		}
 		ImGui.TextDisabled("    a macro called \"Phoenix Down\" gets that icon with no line at all");
-
 	}
 
 	public void DrawDiagnostics() {
-		ImGui.TextDisabled($"icons supplied this session: {this.supplied}");
-		ImGui.TextDisabled($"last: {this.lastSupplied}");
+		DiagLog.Line($"hook active: {this.hook?.IsEnabled ?? false}");
+		DiagLog.Line($"icons supplied this session: {this.supplied}");
+		DiagLog.Line($"last: {this.lastSupplied}");
 	}
 
 	public void Dispose() {

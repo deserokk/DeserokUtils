@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Command;
 using Dalamud.Interface;
+
+using DeserokUtils.UI;
 
 namespace DeserokUtils.Features.EphemeralMarks;
 
@@ -80,8 +83,14 @@ internal sealed unsafe class EphemeralMarksFeature: IDisposable {
 		using var iconLock = wantIcons ? this.iconFont.TryLock() : null;
 		ImFontPtr? iconFace = iconLock is not null ? iconLock.ImFont : null;
 
-		foreach (var (obj, isLeader, tag, key) in this.tracker.Marked()) {
-			this.seenThisFrame.Add(obj.GameObjectId);
+		var resolvedList = this.tracker.Resolved;
+		for (int i = 0; i < resolvedList.Count; i++) {
+			var (id, index, isLeader, tag, key) = resolvedList[i];
+			var obj = MarkTracker.ResolveObject(id, index);
+			if (obj is null)
+				continue;
+
+			this.seenThisFrame.Add(id);
 
 			var basePos = RenderPosition(obj);
 			var head = basePos with { Y = basePos.Y + Plugin.Config.MarksHeight };
@@ -129,14 +138,19 @@ internal sealed unsafe class EphemeralMarksFeature: IDisposable {
 		}
 
 		if (this.smoothed.Count > this.seenThisFrame.Count) {
-			foreach (ulong stale in this.smoothed.Keys.Where(k => !this.seenThisFrame.Contains(k)).ToList())
+			this.staleScratch.Clear();
+			foreach (ulong id in this.smoothed.Keys) {
+				if (!this.seenThisFrame.Contains(id))
+					this.staleScratch.Add(id);
+			}
+			foreach (ulong stale in this.staleScratch)
 				this.smoothed.Remove(stale);
 		}
 	}
 
-	private readonly System.Collections.Generic.HashSet<ulong> seenThisFrame = new();
-
-	private readonly System.Collections.Generic.Dictionary<ulong, Vector2> smoothed = new();
+	private readonly HashSet<ulong> seenThisFrame = new();
+	private readonly Dictionary<ulong, Vector2> smoothed = new();
+	private readonly List<ulong> staleScratch = new();
 
 	private Vector2 Smooth(ulong id, Vector2 target) {
 		if (!this.smoothed.TryGetValue(id, out var previous)) {
@@ -192,8 +206,9 @@ internal sealed unsafe class EphemeralMarksFeature: IDisposable {
 	}
 
 	private static (MarkShape Shape, int Glyph, Vector4? Colour) StyleFor(string key, bool leader) {
+		var keySpan = key.AsSpan();
 		foreach (var over in Plugin.Config.MarksOverrides) {
-			if (over.Who.Length > 0 && string.Equals(over.Who.Trim(), key, StringComparison.OrdinalIgnoreCase))
+			if (over.Who.Length > 0 && over.Who.AsSpan().Trim().Equals(keySpan, StringComparison.OrdinalIgnoreCase))
 				return (over.Shape, over.Glyph, over.Colour);
 		}
 
@@ -203,29 +218,50 @@ internal sealed unsafe class EphemeralMarksFeature: IDisposable {
 	}
 
 	public void DrawTab() {
-		Section("Where");
-		Toggle("PvP", "Frontlines, Crystalline Conflict, Rival Wings",
+		float s = Chrome.Scale;
+		float avail = ImGui.GetContentRegionAvail().X;
+		float pillBox = ImGui.GetFrameHeight();
+
+		Chrome.SectionLabel("Where");
+		float half = MathF.Max(180f * s, (avail - 16f * s) * 0.5f);
+
+		ImGui.BeginGroup();
+		Toggle("##marks_pvp", "PvP", "Frontlines, Crystalline Conflict, Rival Wings",
 			Plugin.Config.MarksInPvp, v => Plugin.Config.MarksInPvp = v);
-		Toggle("Field operations", "Eureka, Bozja, Delubrum, Occult Crescent, Diadem, Cosmic Exploration",
-			Plugin.Config.MarksInFieldOps, v => Plugin.Config.MarksInFieldOps = v);
-		Toggle("Alliance raid", "24 players, and your friends look like the other 21",
+		Toggle("##marks_alliance", "Alliance raid", "24-player raids",
 			Plugin.Config.MarksInAllianceRaid, v => Plugin.Config.MarksInAllianceRaid = v);
-		Toggle("Deep dungeon", "Palace of the Dead, Heaven-on-High, Eureka Orthos -- for finding each other in the maze, not for telling you apart",
+		ImGui.EndGroup();
+
+		ImGui.SameLine(half + 16f * s);
+		ImGui.BeginGroup();
+		Toggle("##marks_field", "Field operations", "Eureka, Bozja, Occult Crescent, Diadem, Cosmic",
+			Plugin.Config.MarksInFieldOps, v => Plugin.Config.MarksInFieldOps = v);
+		Toggle("##marks_dd", "Deep dungeon", "PotD, HoH, Eureka Orthos, Pilgrim's Traverse",
 			Plugin.Config.MarksInDeepDungeon, v => Plugin.Config.MarksInDeepDungeon = v);
+		ImGui.EndGroup();
 
-		Section("Group size limit");
+		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+
+		Chrome.SectionLabel("Group size limit");
 		int limit = Plugin.Config.MarksMaxGroupSize;
-		ImGui.SetNextItemWidth(140f);
-		if (ImGui.InputInt("people##marks_limit", ref limit)) {
+		ImGui.SetNextItemWidth(140f * s);
+		if (ImGui.InputInt("people##marks_limit", ref limit))
 			Plugin.Config.MarksMaxGroupSize = Math.Clamp(limit, 1, 24);
+		if (ImGui.IsItemDeactivatedAfterEdit())
 			Plugin.Config.Save();
-		}
-
 		ImGui.TextDisabled("Come in with more than this and nothing is marked.");
 
-		Section("Shapes");
-		ImGui.Text("Party leader");
-		ImGui.SameLine(130f);
+		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+
+		Chrome.SectionLabel("Shapes");
+		float labelCol = 130f * s;
+		ImGui.AlignTextToFramePadding();
+		ImGui.TextUnformatted("Party leader");
+		ImGui.SameLine(labelCol);
 		var leaderShape = Plugin.Config.MarksLeaderShape;
 		int leaderGlyph = Plugin.Config.MarksLeaderGlyph;
 		if (MarkShapes.GlyphPicker("leader", ref leaderShape, ref leaderGlyph)) {
@@ -234,8 +270,9 @@ internal sealed unsafe class EphemeralMarksFeature: IDisposable {
 			Plugin.Config.Save();
 		}
 
-		ImGui.Text("Everyone else");
-		ImGui.SameLine(130f);
+		ImGui.AlignTextToFramePadding();
+		ImGui.TextUnformatted("Everyone else");
+		ImGui.SameLine(labelCol);
 		var memberShape = Plugin.Config.MarksMemberShape;
 		int memberGlyph = Plugin.Config.MarksMemberGlyph;
 		if (MarkShapes.GlyphPicker("member", ref memberShape, ref memberGlyph)) {
@@ -245,23 +282,15 @@ internal sealed unsafe class EphemeralMarksFeature: IDisposable {
 		}
 
 		ImGui.Spacing();
-		ImGui.TextWrapped(
-
-			"Give a specific person their own shape. Type their name and home world exactly as the "
-			+ "nameplate shows them, e.g. First Last@Server.");
-		ImGui.TextDisabled(
-			"This only changes how someone already being marked looks. It never marks anyone.");
-		ImGui.TextDisabled(
-			"Tick the box for a colour of their own. Avoid red, blue and yellow in PvP - they are the "
-			+ "Frontline team colours.");
+		ImGui.TextDisabled("Per-person overrides (First Last@Server). Only restyles people already marked.");
 		ImGui.Spacing();
 
 		for (int i = 0; i < Plugin.Config.MarksOverrides.Count; i++) {
 			var entry = Plugin.Config.MarksOverrides[i];
 
-			ImGui.SetNextItemWidth(190f);
+			ImGui.SetNextItemWidth(190f * s);
 			string who = entry.Who;
-			if (ImGui.InputText($"##marksWho{i}", ref who, 64)) {
+			if (ImGui.InputTextWithHint($"##marksWho{i}", "First Last@Server", ref who, 64)) {
 				entry.Who = who;
 				Plugin.Config.Save();
 			}
@@ -281,9 +310,8 @@ internal sealed unsafe class EphemeralMarksFeature: IDisposable {
 				entry.Colour = ownColour ? Plugin.Config.MarksColour : null;
 				Plugin.Config.Save();
 			}
-
 			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip("Give this person their own colour, instead of the shared one.");
+				ImGui.SetTooltip("Give this person their own colour instead of the shared one.\nAvoid red, blue, and yellow in PvP (Frontline team colours).");
 
 			if (entry.Colour is { } own) {
 				ImGui.SameLine();
@@ -295,88 +323,93 @@ internal sealed unsafe class EphemeralMarksFeature: IDisposable {
 			}
 
 			ImGui.SameLine();
-			if (ImGui.Button($"Remove##marksDel{i}")) {
+			if (Chrome.IconPill($"##marksDel{i}", FontAwesomeIcon.Times, pillBox, Neon.Red, subtle: true)) {
 				Plugin.Config.MarksOverrides.RemoveAt(i);
 				Plugin.Config.Save();
 				break;
 			}
+			if (ImGui.IsItemHovered())
+				ImGui.SetTooltip("Remove");
 		}
 
-		if (ImGui.Button("+ Add a person##marks")) {
+		if (Chrome.NeonButton("+ Add Person##marks", Neon.Accent)) {
 			Plugin.Config.MarksOverrides.Add(new MarkOverride());
 			Plugin.Config.Save();
 		}
 
-		Section("Appearance");
+		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+
+		Chrome.SectionLabel("Appearance");
 		var colour = Plugin.Config.MarksColour;
 		if (ImGui.ColorEdit4("Marker colour##marks", ref colour, ImGuiColorEditFlags.NoInputs)) {
 			Plugin.Config.MarksColour = colour;
 			Plugin.Config.SaveWhenIdle();
 		}
+
+		ImGui.Spacing();
 		bool previewToggle = Plugin.Config.MarksPreview;
-		if (ImGui.Checkbox("Show one on me (for positioning)##marks", ref previewToggle)) {
+		if (Chrome.ToggleRow("##marks_preview", "Show one on me (for positioning)", ref previewToggle)) {
 			Plugin.Config.MarksPreview = previewToggle;
 			Plugin.Config.Save();
 		}
-
+		ImGui.SameLine(0f, 20f * s);
 		bool names = Plugin.Config.MarksShowTag;
-		if (ImGui.Checkbox("Show a P2-style tag under the marker", ref names)) {
+		if (Chrome.ToggleRow("##marks_tag", "Show P2-style tag under marker", ref names)) {
 			Plugin.Config.MarksShowTag = names;
 			Plugin.Config.Save();
 		}
 
-		float scale = Plugin.Config.MarksScale;
-		ImGui.SetNextItemWidth(160f);
-		if (ImGui.SliderFloat("Size##marks", ref scale, 0.4f, 2.5f, "%.2fx"))
-			Plugin.Config.MarksScale = scale;
+		ImGui.Spacing();
+		float gap = 12f * s;
+		float colW = MathF.Max(110f * s, (avail - gap * 2f) / 3f);
 
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Size");
+		ImGui.SetNextItemWidth(colW);
+		float scale = Plugin.Config.MarksScale;
+		if (ImGui.SliderFloat("##marksScale", ref scale, 0.4f, 2.5f, "%.2fx"))
+			Plugin.Config.MarksScale = scale;
 		if (ImGui.IsItemDeactivatedAfterEdit())
 			Plugin.Config.Save();
-		ImGui.TextWrapped(
-			"On top of an automatic scale from your resolution, so this is taste rather than a fix for "
-			+ "screen size, since 1080p and 1440p already get the same apparent size at 1.00x.");
+		if (ImGui.IsItemHovered())
+			ImGui.SetTooltip("On top of automatic resolution scaling (1080p and 1440p match at 1.00x).");
+		ImGui.EndGroup();
 
-		ImGui.Spacing();
+		ImGui.SameLine(0f, gap);
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Anchor height");
+		ImGui.SetNextItemWidth(colW);
 		float height = Plugin.Config.MarksHeight;
-		ImGui.SetNextItemWidth(160f);
-		if (ImGui.SliderFloat("Anchor height##marks", ref height, 0.0f, 4.0f, "%.2f yalms"))
+		if (ImGui.SliderFloat("##marksHeight", ref height, 0.0f, 4.0f, "%.2f y"))
 			Plugin.Config.MarksHeight = height;
 		if (ImGui.IsItemDeactivatedAfterEdit())
 			Plugin.Config.Save();
-		ImGui.TextWrapped(
-			"Where on the character the marker anchors, in yalms -- roughly head height. Lalafell and "
-			+ "Roegadyn differ by enough that one number will not suit both.");
+		if (ImGui.IsItemHovered())
+			ImGui.SetTooltip("World-space height on the character (roughly head height).");
+		ImGui.EndGroup();
 
-		ImGui.Spacing();
+		ImGui.SameLine(0f, gap);
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Clearance");
+		ImGui.SetNextItemWidth(colW);
 		float lift = Plugin.Config.MarksLift;
-		ImGui.SetNextItemWidth(160f);
-		if (ImGui.SliderFloat("Clearance##marks", ref lift, 0f, 120f, "%.0f px"))
+		if (ImGui.SliderFloat("##marksLift", ref lift, 0f, 120f, "%.0f px"))
 			Plugin.Config.MarksLift = lift;
 		if (ImGui.IsItemDeactivatedAfterEdit())
 			Plugin.Config.Save();
-		ImGui.TextWrapped(
-			"How far above the anchor it floats, in screen pixels. This is the one that keeps it off "
-			+ "the nameplate at range: a purely world-space offset shrinks with distance, so it "
-			+ "collapses onto someone exactly when they are far away and small.");
-
+		if (ImGui.IsItemHovered())
+			ImGui.SetTooltip("Screen-pixel lift above the anchor so markers stay clear of nameplates at range.");
+		ImGui.EndGroup();
 	}
 
-	private static void Toggle(string label, string hint, bool value, Action<bool> set) {
+	private static void Toggle(string id, string label, string hint, bool value, Action<bool> set) {
 		bool v = value;
-		if (ImGui.Checkbox(label, ref v)) {
+		if (Chrome.ToggleRow(id, label, ref v, hint)) {
 			set(v);
 			Plugin.Config.Save();
 		}
-		ImGui.Indent();
-		ImGui.TextDisabled(hint);
-		ImGui.Unindent();
-	}
-
-	private static void Section(string title) {
-		ImGui.Spacing();
-		ImGui.Separator();
-		ImGui.TextDisabled(title);
-		ImGui.Spacing();
 	}
 
 	public void Dispose() {

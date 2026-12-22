@@ -15,7 +15,7 @@ internal static class TmbPatch {
 
 	internal static (byte[] Bytes, int Changed)? Patch(byte[] original) {
 		var bytes = (byte[])original.Clone();
-		var magic = Encoding.ASCII.GetBytes(Magic);
+		ReadOnlySpan<byte> magic = "C012"u8;
 		var changed = 0;
 
 		for (var i = 0; i + EntrySize <= bytes.Length; i++) {

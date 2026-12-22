@@ -7,6 +7,8 @@ using Dalamud.Game.Command;
 using Dalamud.Game.Gui.Dtr;
 using Dalamud.Game.Text.SeStringHandling;
 
+using DeserokUtils.UI;
+
 namespace DeserokUtils.Features.FateWatch;
 
 internal sealed class FateWatchFeature: IDisposable {
@@ -180,25 +182,38 @@ internal sealed class FateWatchFeature: IDisposable {
 
 	public void DrawTab() {
 		var cfg = Plugin.Config;
+		float s = Chrome.Scale;
 
 		var currentRotation = FateTracker.CurrentRotation();
-		foreach (var rot in cfg.Rotations) {
+		for (int i = 0; i < cfg.Rotations.Count; i++) {
+			var rot = cfg.Rotations[i];
+			if (i > 0)
+				ImGui.Spacing();
+
 			bool isHere = currentRotation is not null && currentRotation.Territory == rot.Territory;
-			Section($"{rot.Zone}  (territory {rot.Territory}){(isHere ? "   << you are here" : "")}");
+			Chrome.SectionLabel($"{rot.Zone}  ({rot.Territory}){(isHere ? "  -  here" : "")}");
 			this.DrawRotation(rot);
 		}
 
-		Section("Server bar");
-		bool dtrOn = cfg.DtrEnabled;
-		if (ImGui.Checkbox("Show in the server info bar", ref dtrOn)) { cfg.DtrEnabled = dtrOn; cfg.Save(); }
+		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), ImGui.GetContentRegionAvail().X);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
 
-		Section("Alerts");
+		Chrome.SectionLabel("Server bar");
+		bool dtrOn = cfg.DtrEnabled;
+		if (Chrome.ToggleRow("##fw_dtr", "Show in the server info bar", ref dtrOn)) {
+			cfg.DtrEnabled = dtrOn;
+			cfg.Save();
+		}
+
+		ImGui.Spacing();
+		Chrome.SectionLabel("Alerts");
 		bool toast = cfg.AlertToast, chat = cfg.AlertChat, sound = cfg.AlertSound;
-		if (ImGui.Checkbox("Toast popup", ref toast)) { cfg.AlertToast = toast; cfg.Save(); }
-		ImGui.SameLine();
-		if (ImGui.Checkbox("Chat", ref chat)) { cfg.AlertChat = chat; cfg.Save(); }
-		ImGui.SameLine();
-		if (ImGui.Checkbox("Sound", ref sound)) { cfg.AlertSound = sound; cfg.Save(); }
+		if (Chrome.ToggleRow("##fw_toast", "Toast popup", ref toast)) { cfg.AlertToast = toast; cfg.Save(); }
+		ImGui.SameLine(0f, 18f * s);
+		if (Chrome.ToggleRow("##fw_chat", "Chat", ref chat)) { cfg.AlertChat = chat; cfg.Save(); }
+		ImGui.SameLine(0f, 18f * s);
+		if (Chrome.ToggleRow("##fw_sound", "Sound", ref sound)) { cfg.AlertSound = sound; cfg.Save(); }
 
 		ImGui.TextDisabled($"Warns at: {string.Join(", ", cfg.AlertMinutes.Select(m => $"{m:0}m"))} before.");
 
@@ -211,7 +226,7 @@ internal sealed class FateWatchFeature: IDisposable {
 		var cfg = Plugin.Config;
 
 		foreach (var rot in cfg.Rotations) {
-			ImGui.TextDisabled($"{rot.Zone}  (territory {rot.Territory}, slot {rot.SlotMinutes:0.#}m)");
+			DiagLog.Line($"{rot.Zone}  (territory {rot.Territory}, slot {rot.SlotMinutes:0.#}m)");
 
 			foreach (var name in rot.Members) {
 				int samples = cfg.MeasuredIntervals.TryGetValue(name, out var l) ? l.Count : 0;
@@ -220,8 +235,8 @@ internal sealed class FateWatchFeature: IDisposable {
 					? DateTimeOffset.FromUnixTimeSeconds(t).LocalDateTime.ToString("HH:mm:ss")
 					: "never";
 
-				ImGui.BulletText(
-					$"{name}: every {cycle:0.#}m, {(samples >= 3 ? $"measured n={samples}" : "assumed")}"
+				DiagLog.Line(
+					$"  {name}: every {cycle:0.#}m, {(samples >= 3 ? $"measured n={samples}" : "assumed")}"
 					+ $", last seen {seen}");
 			}
 
@@ -231,15 +246,16 @@ internal sealed class FateWatchFeature: IDisposable {
 
 	private void DrawRotation(FateRotation rot) {
 		var cfg = Plugin.Config;
+		float s = Chrome.Scale;
 
 		if (!ImGui.BeginTable($"fw_rot{rot.Territory}", 4,
 			ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
 			return;
 
 		ImGui.TableSetupColumn("FATE");
-		ImGui.TableSetupColumn("bar label", ImGuiTableColumnFlags.WidthFixed, 70f);
-		ImGui.TableSetupColumn("next", ImGuiTableColumnFlags.WidthFixed, 100f);
-		ImGui.TableSetupColumn("cycle", ImGuiTableColumnFlags.WidthFixed, 90f);
+		ImGui.TableSetupColumn("bar label", ImGuiTableColumnFlags.WidthFixed, 76f * s);
+		ImGui.TableSetupColumn("next", ImGuiTableColumnFlags.WidthFixed, 100f * s);
+		ImGui.TableSetupColumn("cycle", ImGuiTableColumnFlags.WidthFixed, 92f * s);
 		ImGui.TableHeadersRow();
 
 		foreach (string name in rot.Members) {
@@ -260,31 +276,21 @@ internal sealed class FateWatchFeature: IDisposable {
 			ImGui.TableNextColumn();
 			double? mins = this.tracker.MinutesUntilNext(name);
 			if (mins is null) {
-
-				ImGui.TextColored(new Vector4(0.7f, 0.7f, 0.7f, 1f), "not seen yet");
+				ImGui.TextColored(Neon.Dim, "not seen yet");
 			}
 			else {
 				var span = TimeSpan.FromMinutes(mins.Value);
-				var colour = mins <= 5 ? new Vector4(1f, 0.5f, 0.4f, 1f)
-					: mins <= 10 ? new Vector4(1f, 0.85f, 0.3f, 1f)
-					: new Vector4(0.55f, 0.9f, 0.55f, 1f);
+				var colour = mins <= 5 ? Neon.Red
+					: mins <= 10 ? Neon.Amber
+					: Neon.Green;
 				ImGui.TextColored(colour, $"{span:mm\\:ss}");
 			}
 
 			ImGui.TableNextColumn();
-
 			ImGui.TextUnformatted($"every {FateTracker.EffectivePerFateCycle(name):0.#}m");
-
 		}
 
 		ImGui.EndTable();
-	}
-
-	private static void Section(string title) {
-		ImGui.Spacing();
-		ImGui.Separator();
-		ImGui.TextDisabled(title);
-		ImGui.Spacing();
 	}
 
 	public void Dispose() {

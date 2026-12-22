@@ -63,7 +63,7 @@ internal sealed class DresserFeature {
 			return;
 		}
 
-		var fresh = new DresserScan().Scan();
+		var fresh = this.scan.Scan();
 
 		if (fresh.Loaded && fresh.Problem is null) {
 
@@ -111,55 +111,32 @@ internal sealed class DresserFeature {
 	}
 
 	public void DrawTab() {
-
 		var overlay = Plugin.Config.DresserOverlay;
-		if (ImGui.Checkbox("Put the scan and pack buttons on the glamour dresser", ref overlay)) {
+		if (Chrome.ToggleRow("##dr_overlay", "Show scan & pack panel on the glamour dresser", ref overlay)) {
 			Plugin.Config.DresserOverlay = overlay;
 			Plugin.Config.Save();
 		}
 
 		var tooltip = Plugin.Config.DresserTooltip;
-		if (ImGui.Checkbox("Note what you own on item tooltips", ref tooltip)) {
+		if (Chrome.ToggleRow("##dr_tooltip", "Note what you own on item tooltips", ref tooltip,
+			"Adds a line to item tooltips (vendors, market board, bags, Need/Greed rolls)." + Nl
+			+ "Dresser contents come from your last scan; armoury and equipped gear are read live.")) {
 			Plugin.Config.DresserTooltip = tooltip;
 			Plugin.Config.Save();
 		}
 
-		if (ImGui.IsItemHovered()) {
-			ImGui.SetTooltip(
-				"Adds a line to the game's own item tooltips, anywhere they appear:" + Nl
-				+ "a vendor, the market board, your bags, a Need/Greed roll." + Nl + Nl
-				+ "    ✓ You have this appearance: Armoury Chest" + Nl
-				+ "    ! You need this for an outfit" + Nl
-				+ "    x You do not have this appearance" + Nl + Nl
-				+ "The dresser half is remembered from your last scan, because the game" + Nl
-				+ "only sends its contents while you stand at one. Your armoury and what" + Nl
-				+ "you are wearing are read live.");
-		}
-
 		var skipDyed = Plugin.Config.DresserSkipDyed;
-		if (ImGui.Checkbox("Leave dyed pieces alone", ref skipDyed)) {
+		if (Chrome.ToggleRow("##dr_dyed", "Leave dyed pieces alone", ref skipDyed,
+			"Packing an item into an outfit destroys its dye.")) {
 			Plugin.Config.DresserSkipDyed = skipDyed;
 			Plugin.Config.Save();
 		}
 
-		if (ImGui.IsItemHovered())
-			ImGui.SetTooltip(
-				"Packing an item into an outfit destroys its dye." + Nl + Nl
-				+ "Most people do not mind. Tick this if you would rather deal with" + Nl
-				+ "the dyed ones yourself.");
-
 		var toArmoire = Plugin.Config.DresserArmoire;
-		if (ImGui.Checkbox("Offer to move pieces into your Armoire", ref toArmoire)) {
+		if (Chrome.ToggleRow("##dr_armoire", "Offer to move pieces into your Armoire", ref toArmoire,
+			"Adds a button to move eligible pieces out of the dresser into free Armoire storage.")) {
 			Plugin.Config.DresserArmoire = toArmoire;
 			Plugin.Config.Save();
 		}
-
-		if (ImGui.IsItemHovered())
-			ImGui.SetTooltip(
-				"The Armoire stores gear for free, where an outfit still costs a slot." + Nl
-				+ "Adds a second button that pulls those pieces back out of the dresser," + Nl
-				+ "breaking up whole outfits where it has to, and stores them." + Nl + Nl
-				+ "Stand near your Armoire and it will open it for you.");
-
 	}
 }

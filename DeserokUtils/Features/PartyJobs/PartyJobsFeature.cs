@@ -8,6 +8,8 @@ using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Interface.Textures;
 using Dalamud.Utility;
 
+using DeserokUtils.UI;
+
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Info;
 
@@ -24,12 +26,17 @@ internal sealed class PartyJobsFeature: IDisposable {
 
 	private static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(2);
 
+	private static readonly TimeSpan ProxyReadInterval = TimeSpan.FromMilliseconds(500);
+
 	private DateTime lastRequest = DateTime.MinValue;
 
 	private DateTime lastPoll = DateTime.MinValue;
+	private DateTime nextProxyRead = DateTime.MinValue;
 	private string lastNote = "nothing yet";
 	private int drawnLastFrame;
 
+	private readonly Dictionary<string, byte> proxyJobs = new(StringComparer.Ordinal);
+	private readonly Dictionary<byte, ISharedImmediateTexture?> jobTextures = new();
 	private readonly List<string> rowsSeen = new();
 
 	private Vector2 lastSize;
@@ -61,6 +68,7 @@ internal sealed class PartyJobsFeature: IDisposable {
 			return;
 
 		this.lastRequest = DateTime.UtcNow;
+		this.nextProxyRead = DateTime.MinValue;
 		bool ok = proxy->RequestData();
 		this.lastNote = $"refreshed ({why}) -> {ok}";
 		Plugin.Diag($"PartyJobs: {this.lastNote}");
@@ -83,7 +91,6 @@ internal sealed class PartyJobsFeature: IDisposable {
 
 	private unsafe void Draw() {
 		this.drawnLastFrame = 0;
-		this.rowsSeen.Clear();
 
 		if (!Plugin.Config.PartyJobsEnabled)
 			return;
@@ -91,15 +98,15 @@ internal sealed class PartyJobsFeature: IDisposable {
 		if (Plugin.PluginInterface.UiBuilder.CutsceneActive)
 			return;
 
-		if (Plugin.Config.PartyJobsPoll && DateTime.UtcNow - this.lastRequest >= PollInterval
-			&& DateTime.UtcNow - this.lastPoll >= PollInterval) {
+		var now = DateTime.UtcNow;
 
-			this.lastPoll = DateTime.UtcNow;
+		if (Plugin.Config.PartyJobsPoll && now - this.lastRequest >= PollInterval
+			&& now - this.lastPoll >= PollInterval) {
+			this.lastPoll = now;
 			this.Request("2-minute poll");
 		}
 
 		var unit = Plugin.GameGui.GetAddonByName("_PartyList");
-
 		if (unit.IsNull || !unit.IsVisible)
 			return;
 
@@ -107,7 +114,11 @@ internal sealed class PartyJobsFeature: IDisposable {
 		var iconIds = addon->PartyClassJobIconId;
 		var rows = addon->PartyMembers;
 
-		Dictionary<string, byte>? jobs = null;
+		bool proxyLoadedThisFrame = false;
+		bool recordDiag = now >= this.nextProxyRead;
+		if (recordDiag)
+			this.rowsSeen.Clear();
+
 		var list = ImGui.GetBackgroundDrawList();
 
 		for (int i = 0; i < addon->MemberCount && i < rows.Length && i < iconIds.Length; i++) {
@@ -118,23 +129,28 @@ internal sealed class PartyJobsFeature: IDisposable {
 			if (icon is null || rows[i].Name is null)
 				continue;
 
-			jobs ??= ReadProxy();
-			if (jobs.Count == 0)
+			if (!proxyLoadedThisFrame && now >= this.nextProxyRead) {
+				this.nextProxyRead = now + ProxyReadInterval;
+				this.ReadProxy();
+				proxyLoadedThisFrame = true;
+			}
+			if (this.proxyJobs.Count == 0)
 				return;
 
 			string rowText = rows[i].Name->NodeText.ExtractText();
-			var matched = TryMatch(jobs, rowText, out byte job, out string how);
-			this.rowsSeen.Add($"\"{rowText}\" -> {how}");
+			var matched = TryMatch(this.proxyJobs, rowText, out byte job, out string how);
+			if (recordDiag)
+				this.rowsSeen.Add($"\"{rowText}\" -> {how}");
 
 			if (!matched || job == 0)
 				continue;
 
-			var node = icon->AtkResNode;
-
-			if (!Plugin.Textures.TryGetFromGameIcon(new GameIconLookup(JobIconBase + job), out var texture))
+			var texture = this.TextureFor(job);
+			if (texture is null)
 				continue;
 			var wrap = texture.GetWrapOrEmpty();
 
+			var node = icon->AtkResNode;
 			float scale = addon->AtkUnitBase.Scale * node.ScaleX;
 			float scaleY = addon->AtkUnitBase.Scale * node.ScaleY;
 
@@ -147,11 +163,22 @@ internal sealed class PartyJobsFeature: IDisposable {
 		}
 	}
 
-	private static unsafe Dictionary<string, byte> ReadProxy() {
-		var map = new Dictionary<string, byte>(StringComparer.Ordinal);
+	private ISharedImmediateTexture? TextureFor(byte job) {
+		if (this.jobTextures.TryGetValue(job, out var cached))
+			return cached;
+
+		cached = Plugin.Textures.TryGetFromGameIcon(new GameIconLookup(JobIconBase + job), out var tex)
+			? tex
+			: null;
+		this.jobTextures[job] = cached;
+		return cached;
+	}
+
+	private unsafe void ReadProxy() {
+		this.proxyJobs.Clear();
 		var proxy = InfoProxyPartyMember.Instance();
 		if (proxy is null)
-			return map;
+			return;
 
 		for (uint i = 0; i < proxy->EntryCount; i++) {
 			var entry = proxy->GetEntry(i);
@@ -159,9 +186,8 @@ internal sealed class PartyJobsFeature: IDisposable {
 				continue;
 			string name = entry->NameString;
 			if (name.Length > 0)
-				map[name] = entry->Job;
+				this.proxyJobs[name] = entry->Job;
 		}
-		return map;
 	}
 
 	private static bool TryMatch(Dictionary<string, byte> jobs, string rowText, out byte job, out string how) {
@@ -224,22 +250,23 @@ internal sealed class PartyJobsFeature: IDisposable {
 
 	public void DrawTab() {
 		var poll = Plugin.Config.PartyJobsPoll;
-		if (ImGui.Checkbox("Refresh every 2 minutes while someone is away##partyjobs_poll", ref poll)) {
+		if (Chrome.ToggleRow("##partyjobs_poll", "Refresh every 2 minutes while someone is away", ref poll)) {
 			Plugin.Config.PartyJobsPoll = poll;
 			Plugin.Config.Save();
 		}
 
-		if (ImGui.Button("Refresh now##partyjobs_refresh")) {
+		ImGui.Spacing();
+		if (Chrome.NeonButton("Refresh Now##partyjobs_refresh", Neon.Accent)) {
 			this.lastRequest = DateTime.MinValue;
 			this.Request("asked in the tab");
 		}
 	}
 
-	public void DrawDiagnostics()
-		=> ImGui.TextDisabled(
-			$"drawing {this.drawnLastFrame} icon(s) at {this.lastSize.X:0}x{this.lastSize.Y:0}px"
-			+ $" | {this.lastNote}"
-			+ (this.rowsSeen.Count == 0 ? string.Empty : "\n   " + string.Join("\n   ", this.rowsSeen)));
+	public void DrawDiagnostics() {
+		DiagLog.Line($"drawing {this.drawnLastFrame} icon(s) at {this.lastSize.X:0}x{this.lastSize.Y:0}px | {this.lastNote}");
+		foreach (string row in this.rowsSeen)
+			DiagLog.Line($"  {row}");
+	}
 
 	public void Dispose() {
 		Plugin.PluginInterface.UiBuilder.Draw -= this.Draw;

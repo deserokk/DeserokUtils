@@ -234,7 +234,7 @@ public sealed class Plugin: IDalamudPlugin {
 				Domains = [Domains.Macros, Domains.Visual], Icon = FontAwesomeIcon.Image,
 
 				Get = () => Config.MacroItemIcons || Config.MacroNameIcons,
-				Set = Save(v => { Config.MacroItemIcons = v; Config.MacroNameIcons = v; }),
+				Set = Save(v => { Config.MacroItemIcons = v; Config.MacroNameIcons = v; macroIcons.SyncEnabled(); }),
 			},
 			new TabEntry(this.fateWatch.TabTitle, this.fateWatch.Summary, this.fateWatch.DrawTab) {
 				Diagnostics = this.fateWatch.DrawDiagnostics,
@@ -256,7 +256,8 @@ public sealed class Plugin: IDalamudPlugin {
 			new TabEntry(emoteQuiet.TabTitle, emoteQuiet.Summary, emoteQuiet.DrawTab) {
 				Diagnostics = emoteQuiet.DrawDiagnostics,
 				Domains = [Domains.Chat, Domains.Qol], Icon = FontAwesomeIcon.CommentDots,
-				Get = () => Config.EmoteQuietEnabled, Set = Save(v => Config.EmoteQuietEnabled = v),
+				Get = () => Config.EmoteQuietEnabled,
+				Set = Save(v => { Config.EmoteQuietEnabled = v; emoteQuiet.Sync(); }),
 			},
 			new TabEntry(interact.TabTitle, interact.Summary, interact.DrawTab) {
 				Diagnostics = interact.DrawDiagnostics,

@@ -10,6 +10,7 @@ using Dalamud.Game.Text.SeStringHandling.Payloads;
 
 using DeserokUtils.Features.ChatColours;
 using DeserokUtils.Features.Fanfare.Notify;
+using DeserokUtils.UI;
 
 using FFXIVClientStructs.FFXIV.Client.UI;
 
@@ -32,8 +33,28 @@ internal sealed class EarshotFeature: IDisposable {
 	];
 
 	internal const string BuiltInBell = "Sounds/earshot-bell.wav";
-
 	internal const string BuiltInSoft = "Sounds/earshot-soft.wav";
+	internal const string BuiltInWhisper = "Sounds/earshot-whisper.wav";
+	internal const string BuiltInBrush = "Sounds/earshot-brush.wav";
+	internal const string BuiltInMarimba = "Sounds/earshot-marimba.wav";
+
+	private static readonly (string Label, string Path)[] BuiltInSounds = {
+		("Whisper (soft chhh)", BuiltInWhisper),
+		("Brush (light shimmer)", BuiltInBrush),
+		("Marimba (warm double-tap)", BuiltInMarimba),
+		("Soft", BuiltInSoft),
+		("Bell", BuiltInBell),
+	};
+
+	private string LabelForSound(string path) {
+		if (string.IsNullOrWhiteSpace(path))
+			return "The game's own";
+		foreach (var (label, p) in BuiltInSounds) {
+			if (string.Equals(path, p, StringComparison.OrdinalIgnoreCase))
+				return label;
+		}
+		return this.library.DisplayName(path);
+	}
 
 	private readonly SoundPlayer sound = new();
 	private readonly SoundLibrary library;
@@ -139,6 +160,16 @@ internal sealed class EarshotFeature: IDisposable {
 	}
 
 	private static SeString? Highlight(SeString source, List<string> triggers) {
+		bool anyMatch = false;
+		foreach (var payload in source.Payloads) {
+			if (payload is TextPayload tp && tp.Text is { Length: > 0 } && FirstMatch(tp.Text, 0, triggers, out _) >= 0) {
+				anyMatch = true;
+				break;
+			}
+		}
+		if (!anyMatch)
+			return null;
+
 		var payloads = new List<Payload>(source.Payloads.Count + 8);
 		var touched = false;
 		var key = Plugin.Config.EarshotHighlight;
@@ -224,23 +255,29 @@ internal sealed class EarshotFeature: IDisposable {
 
 	public void DrawTab() {
 		var changed = false;
-		var full = Plugin.Objects.LocalPlayer?.Name.TextValue ?? string.Empty;
-		var parts = full.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+		float s = Chrome.Scale;
+		float avail = ImGui.GetContentRegionAvail().X;
 
+		var full = Plugin.Objects.LocalPlayer?.Name.TextValue ?? string.Empty;
+		int space = full.IndexOf(' ');
+		string firstPart = space > 0 ? full[..space] : full;
+		string lastPart = space > 0 ? full[(space + 1)..].TrimStart() : string.Empty;
+
+		Chrome.SectionLabel("Listen for");
 		var first = Plugin.Config.EarshotFirstName;
-		if (ImGui.Checkbox(parts.Length > 0 ? $"\"{parts[0]}\"" : "First name", ref first)) {
+		if (Chrome.ToggleRow("##es_first", firstPart.Length > 0 ? $"\"{firstPart}\"" : "First name", ref first)) {
 			Plugin.Config.EarshotFirstName = first;
 			changed = true;
 		}
-
+		ImGui.SameLine(0f, 18f * s);
 		var last = Plugin.Config.EarshotLastName;
-		if (ImGui.Checkbox(parts.Length > 1 ? $"\"{parts[^1]}\"" : "Last name", ref last)) {
+		if (Chrome.ToggleRow("##es_last", lastPart.Length > 0 ? $"\"{lastPart}\"" : "Last name", ref last)) {
 			Plugin.Config.EarshotLastName = last;
 			changed = true;
 		}
-
+		ImGui.SameLine(0f, 18f * s);
 		var whole = Plugin.Config.EarshotFullName;
-		if (ImGui.Checkbox(parts.Length > 1 ? $"\"{full}\"" : "Full name", ref whole)) {
+		if (Chrome.ToggleRow("##es_full", lastPart.Length > 0 ? $"\"{full}\"" : "Full name", ref whole)) {
 			Plugin.Config.EarshotFullName = whole;
 			changed = true;
 		}
@@ -248,38 +285,33 @@ internal sealed class EarshotFeature: IDisposable {
 		if (!first && !last && whole)
 			ImGui.TextDisabled("Only your full name will set this off.");
 
+		ImGui.Spacing();
+		ImGui.TextDisabled("Custom words or phrases (comma-separated)");
 		var custom = Plugin.Config.EarshotCustom;
-		ImGui.SetNextItemWidth(-(ImGui.GetFontSize() * 11f));
-		if (ImGui.InputTextWithHint("Also listen for", "nickname, another name", ref custom, 256)) {
+		ImGui.SetNextItemWidth(avail);
+		if (ImGui.InputTextWithHint("##es_custom", "nickname, another name", ref custom, 256)) {
 			Plugin.Config.EarshotCustom = custom;
 			changed = true;
 		}
 
-		ImGui.TextDisabled("Separated by commas. Anything with a space in it works as a phrase.");
-
 		ImGui.Spacing();
-		ImGui.Separator();
-		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+		Chrome.SectionLabel("Sound");
 
 		var path = Plugin.Config.EarshotSoundPath;
+		float half = MathF.Max(140f * s, (avail - 12f * s) * 0.5f);
 
-		ImGui.SetNextItemWidth(-(ImGui.GetFontSize() * 11f));
-		if (ImGui.BeginCombo("Sound",
-				string.IsNullOrWhiteSpace(path) ? "The game's own"
-				: string.Equals(path, BuiltInBell, StringComparison.OrdinalIgnoreCase) ? "Bell"
-				: string.Equals(path, BuiltInSoft, StringComparison.OrdinalIgnoreCase) ? "Soft"
-				: this.library.DisplayName(path))) {
-
-			if (ImGui.Selectable("Bell", string.Equals(path, BuiltInBell, StringComparison.OrdinalIgnoreCase))) {
-				Plugin.Config.EarshotSoundPath = BuiltInBell;
-				this.sound.ForgetFailures();
-				changed = true;
-			}
-
-			if (ImGui.Selectable("Soft", string.Equals(path, BuiltInSoft, StringComparison.OrdinalIgnoreCase))) {
-				Plugin.Config.EarshotSoundPath = BuiltInSoft;
-				this.sound.ForgetFailures();
-				changed = true;
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Alert sound");
+		ImGui.SetNextItemWidth(half);
+		if (ImGui.BeginCombo("##es_sound", this.LabelForSound(path))) {
+			foreach (var (label, soundPath) in BuiltInSounds) {
+				if (ImGui.Selectable(label, string.Equals(path, soundPath, StringComparison.OrdinalIgnoreCase))) {
+					Plugin.Config.EarshotSoundPath = soundPath;
+					this.sound.ForgetFailures();
+					changed = true;
+				}
 			}
 
 			if (ImGui.Selectable("The game's own", string.IsNullOrWhiteSpace(path))) {
@@ -288,7 +320,6 @@ internal sealed class EarshotFeature: IDisposable {
 			}
 
 			foreach (var entry in this.library.Entries) {
-
 				if (!entry.Personal)
 					continue;
 
@@ -301,32 +332,37 @@ internal sealed class EarshotFeature: IDisposable {
 
 			ImGui.EndCombo();
 		}
+		ImGui.EndGroup();
 
+		ImGui.SameLine(0f, 12f * s);
+		ImGui.BeginGroup();
 		if (string.IsNullOrWhiteSpace(path)) {
+			ImGui.TextDisabled("Chat sound (1-16)");
 			var which = Plugin.Config.EarshotSound;
-			ImGui.SetNextItemWidth(ImGui.GetFontSize() * 6f);
-			if (ImGui.SliderInt("Which##earshot", ref which, 1, 16))
+			ImGui.SetNextItemWidth(half);
+			if (ImGui.SliderInt("##earshot_which", ref which, 1, 16))
 				Plugin.Config.EarshotSound = which;
-
 			if (ImGui.IsItemDeactivatedAfterEdit())
 				changed = true;
 		} else {
+			ImGui.TextDisabled("Volume");
 			var volume = Plugin.Config.EarshotVolume;
-			ImGui.SetNextItemWidth(-(ImGui.GetFontSize() * 11f));
-			if (ImGui.SliderFloat("Volume##earshot", ref volume, 0f, 1f, "%.2f"))
+			ImGui.SetNextItemWidth(half);
+			if (ImGui.SliderFloat("##earshot_vol", ref volume, 0f, 1f, "%.2f"))
 				Plugin.Config.EarshotVolume = volume;
-
 			if (ImGui.IsItemDeactivatedAfterEdit())
 				changed = true;
-
-			ImGui.TextDisabled("Plays outside the game's mixer, so it ignores FFXIV's volume settings.");
+			if (ImGui.IsItemHovered())
+				ImGui.SetTooltip("Plays outside the game's mixer, independent of FFXIV volume.");
 		}
+		ImGui.EndGroup();
 
-		if (ImGui.Button("Test##earshot"))
+		ImGui.Spacing();
+		if (Chrome.NeonButton("Test##earshot", Neon.Accent))
 			this.PlayAlert();
 
 		ImGui.SameLine();
-		if (ImGui.Button("Open my sounds folder##earshot")) {
+		if (Chrome.NeonButton("Open Sounds Folder##earshot", Neon.Dim)) {
 			try {
 				System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo {
 					FileName = this.library.PersonalFolder,
@@ -338,40 +374,53 @@ internal sealed class EarshotFeature: IDisposable {
 		}
 
 		ImGui.SameLine();
-		if (ImGui.Button("Rescan##earshot"))
+		if (Chrome.NeonButton("Rescan##earshot", Neon.Dim))
 			this.library.Rescan();
 
-		ImGui.TextDisabled("Only your own sounds are listed. Drop a file in that folder and it appears above.");
-
 		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+		Chrome.SectionLabel("Highlight");
 
 		var key = Plugin.Config.EarshotHighlight;
 		if (key == 0)
 			key = ChatPalette.KeyFor(0);
 
+		float box = ImGui.GetFrameHeight();
 		var rgb = ChatPalette.RgbFor(key);
 		if (ImGui.ColorButton("##earshotcol", new Vector4(rgb, 1f), ImGuiColorEditFlags.NoTooltip,
-				new Vector2(26f, 22f)))
+				new Vector2(box, box)))
 			ImGui.OpenPopup("earshotcol_pop");
 
+		if (ImGui.IsItemHovered())
+			ImGui.SetTooltip($"UIColor #{key} (click to change)");
+
 		if (ImGui.BeginPopup("earshotcol_pop")) {
-			var colours = ChatPalette.Colours;
+			float cell = MathF.Round(24f * s);
+			var cellSize = new Vector2(cell, cell);
+			var colours = ChatPalette.Every;
+			ImGui.TextDisabled($"Game chat colours ({colours.Count})");
+			ImGui.Spacing();
+
 			for (var i = 0; i < colours.Count; i++) {
-				if (i % 8 != 0) ImGui.SameLine();
+				if (i % 12 != 0) ImGui.SameLine(0f, 3f * s);
 
 				var (candidate, colour) = colours[i];
 				if (ImGui.ColorButton($"##nac{candidate}", new Vector4(colour, 1f),
-						ImGuiColorEditFlags.NoTooltip, new Vector2(22f, 22f))) {
+						ImGuiColorEditFlags.NoTooltip, cellSize)) {
 					Plugin.Config.EarshotHighlight = candidate;
 					changed = true;
 					ImGui.CloseCurrentPopup();
 				}
+				if (ImGui.IsItemHovered())
+					ImGui.SetTooltip($"UIColor #{candidate}");
 			}
 
 			ImGui.EndPopup();
 		}
 
 		ImGui.SameLine();
+		ImGui.AlignTextToFramePadding();
 		ImGui.TextUnformatted("Mark colour");
 
 		if (changed)

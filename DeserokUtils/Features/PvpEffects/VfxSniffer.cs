@@ -119,11 +119,12 @@ internal static unsafe class VfxSniffer {
 			if (text.Length == 0 || !text.EndsWith(".avfx", StringComparison.OrdinalIgnoreCase)) return;
 
 			var now = DateTime.UtcNow;
-			if (LastSeen.TryGetValue(text, out var last) && now - last < SamePathGap) return;
-
-			LastSeen[text] = now;
-			effects++;
-			lines++;
+			lock (LastSeen) {
+				if (LastSeen.TryGetValue(text, out var last) && now - last < SamePathGap) return;
+				LastSeen[text] = now;
+				effects++;
+				lines++;
+			}
 			SniffLog.Write($"vfx  {text}");
 		}
 		catch (Exception ex) {
