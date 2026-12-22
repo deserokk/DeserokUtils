@@ -46,17 +46,22 @@ internal static class PillionRider {
 			return false;
 		}
 
+		int partyLen = Plugin.Party.Length;
+		if (partyLen < 2)
+			return false;
+
 		Dalamud.Game.ClientState.Objects.Types.IGameObject? best = null;
-		float bestDistance = float.MaxValue;
+		float bestDistSq = Reach * Reach;
+		var myPos = me.Position;
 
-		foreach (var candidate in Plugin.Objects) {
-			if (candidate.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Pc)
-				continue;
-			if (candidate.Address == me.Address || !InParty(candidate))
+		for (int i = 0; i < partyLen; i++) {
+			var member = Plugin.Party[i];
+			var candidate = member?.GameObject;
+			if (candidate is null || candidate.Address == me.Address)
 				continue;
 
-			float distance = Vector3.Distance(candidate.Position, me.Position);
-			if (distance > Reach)
+			float distSq = Vector3.DistanceSquared(candidate.Position, myPos);
+			if (distSq > Reach * Reach)
 				continue;
 
 			if (!((Character*)candidate.Address)->IsMounted()) {
@@ -65,16 +70,18 @@ internal static class PillionRider {
 				continue;
 			}
 
-			if (distance < bestDistance) {
+			if (distSq < bestDistSq) {
 				best = candidate;
-				bestDistance = distance;
+				bestDistSq = distSq;
 			}
 		}
 
 		if (best is null)
 			return false;
 
-		int slots = Math.Clamp(Plugin.Party.Length, 2, 8);
+		float bestDistance = MathF.Sqrt(bestDistSq);
+
+		int slots = Math.Clamp(partyLen, 2, 8);
 
 		Expect(slots - 1);
 
@@ -86,15 +93,5 @@ internal static class PillionRider {
 		Plugin.Diag(
 			$"Interact: /ridepillion <2..{slots}> -- \"{best.Name}\" is mounted at {bestDistance:0.#}y");
 		return true;
-	}
-
-	private static bool InParty(Dalamud.Game.ClientState.Objects.Types.IGameObject who) {
-		for (int i = 0; i < Plugin.Party.Length; i++) {
-			var member = Plugin.Party[i];
-			if (member is not null && member.EntityId == who.EntityId)
-				return true;
-		}
-
-		return false;
 	}
 }

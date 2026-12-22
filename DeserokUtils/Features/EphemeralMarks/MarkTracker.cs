@@ -19,6 +19,7 @@ internal sealed class MarkTracker: IDisposable {
 	private readonly List<(string Name, uint World, bool Leader, int Slot)> snapshot = new();
 	private readonly List<(ulong Id, int Index, bool Leader, string Tag, string Key)> resolved = new();
 	private readonly Dictionary<uint, ContentGroup> groupCache = new();
+	private readonly Dictionary<uint, string> worldNameCache = new();
 
 	private DateTime lastResolve = DateTime.MinValue;
 	private static readonly TimeSpan ResolveInterval = TimeSpan.FromSeconds(1);
@@ -145,9 +146,10 @@ internal sealed class MarkTracker: IDisposable {
 			if (count == 0)
 				return "party list (empty, proxy empty)";
 
+			ulong localCid = LocalContentId();
 			for (uint i = 0; i < count; i++) {
 				var member = InfoProxyCrossRealm.GetGroupMember(i, proxy->LocalPlayerGroupIndex);
-				if (member is null || member->EntityId == self)
+				if (member is null || member->EntityId == self || (localCid != 0 && member->ContentId == localCid))
 					continue;
 
 				var name = member->NameString;
@@ -244,8 +246,11 @@ internal sealed class MarkTracker: IDisposable {
 	public void Tick() {
 		this.Evaluate();
 
-		if (!this.Active || !Plugin.Config.MarksEnabled)
+		if (!this.Active || !Plugin.Config.MarksEnabled) {
+			if (this.resolved.Count > 0)
+				this.resolved.Clear();
 			return;
+		}
 
 		if (DateTime.UtcNow - this.lastResolve < ResolveInterval)
 			return;
@@ -262,9 +267,12 @@ internal sealed class MarkTracker: IDisposable {
 			foreach (var entry in this.snapshot) {
 				if (entry.World == pc.HomeWorld.RowId
 					&& string.Equals(entry.Name, pc.Name.TextValue, StringComparison.Ordinal)) {
-
-					string world = "";
-					try { world = pc.HomeWorld.ValueNullable?.Name.ExtractText() ?? ""; } catch { }
+					uint worldId = pc.HomeWorld.RowId;
+					if (!this.worldNameCache.TryGetValue(worldId, out string? world)) {
+						try { world = pc.HomeWorld.ValueNullable?.Name.ExtractText() ?? ""; }
+						catch { world = ""; }
+						this.worldNameCache[worldId] = world;
+					}
 					this.resolved.Add((pc.GameObjectId, pc.ObjectIndex, entry.Leader, Tag(entry.Name, entry.Slot),
 						$"{pc.Name.TextValue}@{world}"));
 					break;
@@ -278,15 +286,13 @@ internal sealed class MarkTracker: IDisposable {
 		return slot > 0 ? $"{initial}{slot}" : initial;
 	}
 
-	public IEnumerable<(Dalamud.Game.ClientState.Objects.Types.IGameObject Object, bool Leader, string Tag, string Key)> Marked() {
-		foreach (var (id, index, leader, tag, key) in this.resolved) {
+	public IReadOnlyList<(ulong Id, int Index, bool Leader, string Tag, string Key)> Resolved => this.resolved;
 
-			var obj = index < Plugin.Objects.Length ? Plugin.Objects[index] : null;
-			if (obj is null || obj.GameObjectId != id)
-				obj = Plugin.Objects.SearchById(id);
-			if (obj is not null && obj.IsValid())
-				yield return (obj, leader, tag, key);
-		}
+	public static Dalamud.Game.ClientState.Objects.Types.IGameObject? ResolveObject(ulong id, int index) {
+		var obj = index < Plugin.Objects.Length ? Plugin.Objects[index] : null;
+		if (obj is null || obj.GameObjectId != id)
+			obj = Plugin.Objects.SearchById(id);
+		return obj is not null && obj.IsValid() ? obj : null;
 	}
 
 	private ContentGroup GroupFor(uint territory) {

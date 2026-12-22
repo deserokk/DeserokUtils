@@ -9,6 +9,8 @@ using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Utility;
 
+using DeserokUtils.UI;
+
 using FFXIVClientStructs.FFXIV.Client.Game;
 
 namespace DeserokUtils.Features.Currency;
@@ -20,8 +22,11 @@ internal sealed class CurrencyRowFeature: IDisposable {
 
 	private static readonly TimeSpan Every = TimeSpan.FromMilliseconds(500);
 
+	private static readonly string[] NativeTooltipAddons = { "ItemDetail", "ActionDetail", "Tooltip" };
+	private static readonly string[] DigitStrings = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+
 	private readonly Dictionary<uint, ISharedImmediateTexture?> icons = [];
-	private readonly List<(uint ItemId, uint Icon, string Name, int Count)> held = [];
+	private readonly List<(uint ItemId, uint Icon, string Name, int Count, string Text)> held = [];
 
 	private DateTime nextRead = DateTime.MinValue;
 
@@ -132,7 +137,8 @@ internal sealed class CurrencyRowFeature: IDisposable {
 		if (unit->AtkValues is null || unit->AtkValuesCount < FirstSlot + Slots) return;
 
 		var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>();
-		var tracked = new List<CurrencyEntry>();
+		var rawSlots = new List<(string Name, uint Icon)>(Slots);
+		var wantedNames = new HashSet<string>(StringComparer.Ordinal);
 
 		for (var slot = 0; slot < Slots; slot++) {
 			var option = unit->AtkValues[FirstSlot + slot].UInt;
@@ -147,15 +153,27 @@ internal sealed class CurrencyRowFeature: IDisposable {
 			var icon = (uint)unit->AtkValues[iconAt].Int;
 			if (name.Length == 0 || icon == 0) continue;
 
-			uint itemId = 0;
-			foreach (var item in sheet) {
-				if (!string.Equals(item.Name.ExtractText(), name, StringComparison.Ordinal)) continue;
-				itemId = item.RowId;
-				break;
-			}
+			rawSlots.Add((name, icon));
+			wantedNames.Add(name);
+		}
 
-			if (itemId == 0) continue;
-			tracked.Add(new CurrencyEntry { ItemId = itemId, Icon = icon, Name = name });
+		if (rawSlots.Count == 0) return;
+
+		var itemIds = new Dictionary<string, uint>(wantedNames.Count, StringComparer.Ordinal);
+		if (sheet is not null) {
+			foreach (var item in sheet) {
+				var itemName = item.Name.ExtractText();
+				if (wantedNames.Contains(itemName) && itemIds.TryAdd(itemName, item.RowId)) {
+					if (itemIds.Count == wantedNames.Count)
+						break;
+				}
+			}
+		}
+
+		var tracked = new List<CurrencyEntry>(rawSlots.Count);
+		foreach (var (name, icon) in rawSlots) {
+			if (itemIds.TryGetValue(name, out var itemId) && itemId != 0)
+				tracked.Add(new CurrencyEntry { ItemId = itemId, Icon = icon, Name = name });
 		}
 
 		if (tracked.Count == 0) return;
@@ -178,7 +196,8 @@ internal sealed class CurrencyRowFeature: IDisposable {
 
 			if (entry.Icon == showing) continue;
 
-			this.held.Add((entry.ItemId, entry.Icon, entry.Name, Count(entry.ItemId)));
+			int count = Count(entry.ItemId);
+			this.held.Add((entry.ItemId, entry.Icon, entry.Name, count, count.ToString("N0")));
 		}
 	}
 
@@ -233,57 +252,102 @@ internal sealed class CurrencyRowFeature: IDisposable {
 			using var locked = this.font.TryLock();
 			var face = locked?.ImFont;
 
-			var draw = ImGui.GetForegroundDrawList();
+			var draw = ImGui.GetBackgroundDrawList();
+			const uint shadow = 0xE6000000u;
+			const uint white = 0xFFFFFFFFu;
+			var cell = CellWidth * scale;
+			var box = MathF.Round(icon);
 
-			foreach (var (_, iconId, name, count) in this.held) {
-				var text = count.ToString("N0");
-				var cell = CellWidth * scale;
-				var size = new Vector2(text.Length * cell, height);
+			Span<Vector4> tooltipRects = stackalloc Vector4[3];
+			int tooltipCount = CollectNativeTooltipRects(tooltipRects);
 
-				var width = size.X + (NumberGap * scale) + icon;
-				right -= width + (EntryGap * scale);
+			if (face is { } pushedFace)
+				ImGui.PushFont(pushedFace);
+			try {
+				float fallbackScale = face is null ? px / ImGui.GetFontSize() : 1f;
 
-				var iconAt = Snap(new Vector2(right + size.X + (NumberGap * scale), top));
-				var textAt = Snap(new Vector2(right, top + ((icon - size.Y) / 2f)));
+				for (int i = 0; i < this.held.Count; i++) {
+					var (_, iconId, name, _, text) = this.held[i];
+					var size = new Vector2(text.Length * cell, height);
 
-				var shadow = ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.9f));
-				var white = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f));
+					var width = size.X + (NumberGap * scale) + icon;
+					right -= width + (EntryGap * scale);
 
-				for (var c = 0; c < text.Length; c++) {
-					var glyph = text[c].ToString();
+					if (OverlapsAny(right, top, right + width, top + icon, tooltipRects, tooltipCount))
+						continue;
 
-					float glyphWidth;
-					if (face is { } measuring) {
-						ImGui.PushFont(measuring);
-						glyphWidth = ImGui.CalcTextSize(glyph).X;
-						ImGui.PopFont();
+					var iconAt = Snap(new Vector2(right + size.X + (NumberGap * scale), top));
+					var textAt = Snap(new Vector2(right, top + ((icon - size.Y) / 2f)));
+
+					for (var c = 0; c < text.Length; c++) {
+						var glyph = CharString(text[c]);
+						float glyphWidth = ImGui.CalcTextSize(glyph).X * fallbackScale;
+						var at = Snap(new Vector2(textAt.X + (c * cell) + ((cell - glyphWidth) / 2f), textAt.Y));
+
+						if (face is { } drawn) {
+							draw.AddText(drawn, px, at + new Vector2(1f, 1f), shadow, glyph);
+							draw.AddText(drawn, px, at, white, glyph);
+						}
+						else {
+							draw.AddText(at + new Vector2(1f, 1f), shadow, glyph);
+							draw.AddText(at, white, glyph);
+						}
 					}
-					else {
-						glyphWidth = ImGui.CalcTextSize(glyph).X * (px / ImGui.GetFontSize());
-					}
 
-					var at = Snap(new Vector2(textAt.X + (c * cell) + ((cell - glyphWidth) / 2f), textAt.Y));
+					if (this.Icon(iconId)?.GetWrapOrDefault() is { } texture)
+						draw.AddImage(texture.Handle, iconAt, iconAt + new Vector2(box, box));
 
-					if (face is { } drawn) {
-						draw.AddText(drawn, px, at + new Vector2(1f, 1f), shadow, glyph);
-						draw.AddText(drawn, px, at, white, glyph);
-					}
-					else {
-						draw.AddText(at + new Vector2(1f, 1f), shadow, glyph);
-						draw.AddText(at, white, glyph);
-					}
+					if (Plugin.Config.CurrencyRowTooltips
+					    && ImGui.IsMouseHoveringRect(new Vector2(right, top), new Vector2(right + width, top + icon)))
+						ImGui.SetTooltip($"{name}: {text}");
 				}
-
-				if (this.Icon(iconId)?.GetWrapOrDefault() is { } texture) {
-					var box = MathF.Round(icon);
-					draw.AddImage(texture.Handle, iconAt, iconAt + new Vector2(box, box));
-				}
-
-				if (Plugin.Config.CurrencyRowTooltips
-				    && ImGui.IsMouseHoveringRect(new Vector2(right, top), new Vector2(right + width, top + icon)))
-					ImGui.SetTooltip($"{name}: {text}");
+			}
+			finally {
+				if (face is not null)
+					ImGui.PopFont();
 			}
 		}
+	}
+
+	private static string CharString(char c) => c switch {
+		>= '0' and <= '9' => DigitStrings[c - '0'],
+		',' => ",",
+		'.' => ".",
+		'-' => "-",
+		' ' => " ",
+		_ => c.ToString(),
+	};
+
+	private static unsafe int CollectNativeTooltipRects(Span<Vector4> dest) {
+		int count = 0;
+		for (int i = 0; i < NativeTooltipAddons.Length; i++) {
+			var addon = Plugin.GameGui.GetAddonByName(NativeTooltipAddons[i]);
+			if (addon.Address == nint.Zero || !addon.IsVisible)
+				continue;
+
+			var unit = (FFXIVClientStructs.FFXIV.Component.GUI.AtkUnitBase*)addon.Address;
+			if (unit is null || !unit->IsVisible || unit->RootNode is null)
+				continue;
+
+			float x = unit->X;
+			float y = unit->Y;
+			float w = unit->RootNode->Width * unit->Scale;
+			float h = unit->RootNode->Height * unit->Scale;
+			if (w <= 0f || h <= 0f)
+				continue;
+
+			dest[count++] = new Vector4(x, y, x + w, y + h);
+		}
+		return count;
+	}
+
+	private static bool OverlapsAny(float minX, float minY, float maxX, float maxY, Span<Vector4> rects, int count) {
+		for (int i = 0; i < count; i++) {
+			var r = rects[i];
+			if (minX < r.Z && maxX > r.X && minY < r.W && maxY > r.Y)
+				return true;
+		}
+		return false;
 	}
 
 	private static Vector2 Snap(Vector2 at) => new(MathF.Round(at.X), MathF.Round(at.Y));
@@ -303,28 +367,48 @@ internal sealed class CurrencyRowFeature: IDisposable {
 	}
 
 	public void DrawTab() {
+		float s = Chrome.Scale;
+		float avail = ImGui.GetContentRegionAvail().X;
+		float gap = 12f * s;
+		float colW = MathF.Max(110f * s, (avail - gap * 2f) / 3f);
+
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Size");
+		ImGui.SetNextItemWidth(colW);
 		var scale = Plugin.Config.CurrencyRowScale;
-		ImGui.SetNextItemWidth(ImGui.GetFontSize() * 8f);
-		if (ImGui.SliderFloat("Size", ref scale, 0.5f, 2.5f, "%.1f")) Plugin.Config.CurrencyRowScale = scale;
+		if (ImGui.SliderFloat("##curScale", ref scale, 0.5f, 2.5f, "%.1fx")) Plugin.Config.CurrencyRowScale = scale;
 		if (ImGui.IsItemDeactivatedAfterEdit()) Plugin.Config.Save();
+		ImGui.EndGroup();
 
+		ImGui.SameLine(0f, gap);
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Number size");
+		ImGui.SetNextItemWidth(colW);
 		var text = Plugin.Config.CurrencyRowTextScale;
-		ImGui.SetNextItemWidth(ImGui.GetFontSize() * 8f);
-		if (ImGui.SliderFloat("Number size", ref text, 0.25f, 1.5f, "%.2f")) Plugin.Config.CurrencyRowTextScale = text;
+		if (ImGui.SliderFloat("##curText", ref text, 0.25f, 1.5f, "%.2fx")) Plugin.Config.CurrencyRowTextScale = text;
 		if (ImGui.IsItemDeactivatedAfterEdit()) Plugin.Config.Save();
+		ImGui.EndGroup();
 
+		ImGui.SameLine(0f, gap);
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Height");
+		ImGui.SetNextItemWidth(colW);
 		var offset = Plugin.Config.CurrencyRowOffsetY;
-		ImGui.SetNextItemWidth(ImGui.GetFontSize() * 8f);
-		if (ImGui.SliderFloat("Height", ref offset, -200f, 200f, "%.0f")) Plugin.Config.CurrencyRowOffsetY = offset;
+		if (ImGui.SliderFloat("##curOffset", ref offset, -200f, 200f, "%.0f px")) Plugin.Config.CurrencyRowOffsetY = offset;
 		if (ImGui.IsItemDeactivatedAfterEdit()) Plugin.Config.Save();
+		ImGui.EndGroup();
 
+		ImGui.Spacing();
 		var tooltips = Plugin.Config.CurrencyRowTooltips;
-		if (ImGui.Checkbox("Name on hover", ref tooltips)) {
+		if (Chrome.ToggleRow("##curTooltips", "Name on hover", ref tooltips)) {
 			Plugin.Config.CurrencyRowTooltips = tooltips;
 			Plugin.Config.Save();
 		}
 
 		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+		Chrome.SectionLabel("Tracked rotation");
 
 		if (Plugin.Config.CurrencyTrackedList.Count == 0) {
 			ImGui.TextDisabled("Open the game's Currency Settings window once and your rotation appears here.");
@@ -332,11 +416,12 @@ internal sealed class CurrencyRowFeature: IDisposable {
 			return;
 		}
 
-		ImGui.TextDisabled("Your rotation, as the game has it. Untick to leave one out of the row.");
+		ImGui.TextDisabled("Untick to leave a currency out of the row. The one on the game's widget is always skipped.");
+		ImGui.Spacing();
 
 		foreach (var entry in Plugin.Config.CurrencyTrackedList) {
 			var shown = !Plugin.Config.CurrencyHidden.Contains(entry.Icon);
-			if (!ImGui.Checkbox($"{entry.Name}##cur{entry.Icon}", ref shown)) continue;
+			if (!Chrome.ToggleRow($"##cur{entry.Icon}", entry.Name, ref shown)) continue;
 
 			if (shown) Plugin.Config.CurrencyHidden.Remove(entry.Icon);
 			else Plugin.Config.CurrencyHidden.Add(entry.Icon);
@@ -344,9 +429,6 @@ internal sealed class CurrencyRowFeature: IDisposable {
 			Plugin.Config.Save();
 			this.nextRead = DateTime.MinValue;
 		}
-
-		ImGui.Spacing();
-		ImGui.TextDisabled("Whichever one the game's widget is showing is skipped, so it never doubles up.");
 	}
 
 	public void DrawDiagnostics() {

@@ -6,6 +6,8 @@ using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Plugin.Services;
 
+using DeserokUtils.UI;
+
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
@@ -17,17 +19,19 @@ internal sealed unsafe class MeldWindowKeeper: IDisposable {
 	public string Summary => "Keeps the meld window open when melding for someone else, the way it already does for your own gear.";
 
 	private static readonly TimeSpan DialogWindow = TimeSpan.FromSeconds(3);
+	private static readonly TimeSpan RestoreTimeout = TimeSpan.FromSeconds(5);
+	private static readonly TimeSpan RestoreSettle = TimeSpan.FromMilliseconds(100);
 
 	private DateTime lastDialogAt = DateTime.MinValue;
-
 	private AgentMateriaAttach.FilterCategory lastCategory = AgentMateriaAttach.FilterCategory.None;
 
 	private int openDialogs;
-
 	private bool meldFinished;
+	private bool windowOpen;
 
-	private int restoreTicks;
-
+	private bool restoreArmed;
+	private DateTime restoreDeadline = DateTime.MinValue;
+	private DateTime restoreAt = DateTime.MinValue;
 	private AgentMateriaAttach.FilterCategory categoryToRestore = AgentMateriaAttach.FilterCategory.None;
 
 	public MeldWindowKeeper() {
@@ -77,6 +81,9 @@ internal sealed unsafe class MeldWindowKeeper: IDisposable {
 			return;
 
 		var values = stackalloc AtkValue[3];
+		values[0] = default;
+		values[1] = default;
+		values[2] = default;
 		values[0].SetInt(0);
 		values[1].SetInt(0);
 		values[2].SetInt(0);
@@ -84,6 +91,7 @@ internal sealed unsafe class MeldWindowKeeper: IDisposable {
 	}
 
 	private void OnWindowClosing(AddonEvent type, AddonArgs args) {
+		this.windowOpen = false;
 		if (!Plugin.Config.MeldWindowKeepOpen)
 			return;
 
@@ -107,10 +115,14 @@ internal sealed unsafe class MeldWindowKeeper: IDisposable {
 	private ulong crafterId;
 
 	private void OnWindowOpened(AddonEvent type, AddonArgs args) {
+		this.windowOpen = true;
 
 		var target = Plugin.Targets.Target;
 		if (target is { ObjectKind: ObjectKind.Pc })
 			this.crafterId = target.GameObjectId;
+
+		if (this.restoreArmed)
+			this.restoreAt = DateTime.UtcNow + RestoreSettle;
 	}
 
 	private void Reopen() {
@@ -128,19 +140,27 @@ internal sealed unsafe class MeldWindowKeeper: IDisposable {
 		Plugin.Targets.Target = crafter;
 		GameCommands.Queue("/meldrequest");
 		this.categoryToRestore = this.lastCategory;
-		this.restoreTicks = 30;
+		this.restoreArmed = this.categoryToRestore != AgentMateriaAttach.FilterCategory.None;
+		this.restoreAt = DateTime.MinValue;
+		this.restoreDeadline = DateTime.UtcNow + RestoreTimeout;
 	}
 
-	private static void SelectTab(AgentMateriaAttach.FilterCategory category) {
+	private static bool SelectTab(AgentMateriaAttach.FilterCategory category) {
+		var unit = Plugin.GameGui.GetAddonByName("MateriaAttach");
+		if (unit.IsNull || !unit.IsVisible || !unit.IsReady)
+			return false;
 
-		var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("MateriaAttach").Address;
+		var addon = (AtkUnitBase*)unit.Address;
 		if (addon == null || !addon->IsVisible)
-			return;
+			return false;
 
 		var values = stackalloc AtkValue[2];
+		values[0] = default;
+		values[1] = default;
 		values[0].SetInt(0);
 		values[1].SetInt((int)category);
 		addon->FireCallback(2, values, true);
+		return true;
 	}
 
 	private void OnUpdate(IFramework framework) {
@@ -149,34 +169,38 @@ internal sealed unsafe class MeldWindowKeeper: IDisposable {
 			this.AcceptIncoming();
 		}
 
-		if (!Plugin.Config.MeldWindowKeepOpen && !Plugin.Config.MeldAutoAccept && this.restoreTicks == 0)
+		if (this.restoreArmed) {
+			var now = DateTime.UtcNow;
+			if (now > this.restoreDeadline) {
+				this.restoreArmed = false;
+				this.restoreAt = DateTime.MinValue;
+				return;
+			}
+
+			if (this.restoreAt != DateTime.MinValue && now >= this.restoreAt) {
+				if (SelectTab(this.categoryToRestore)) {
+					this.lastCategory = this.categoryToRestore;
+					this.restoreArmed = false;
+					this.restoreAt = DateTime.MinValue;
+				}
+			}
+			return;
+		}
+
+		if (!this.windowOpen || !Plugin.Config.MeldWindowKeepOpen)
 			return;
 
 		var agent = AgentMateriaAttach.Instance();
 		if (agent == null)
 			return;
 
-		if (this.restoreTicks == 0) {
-			if (agent->Category != AgentMateriaAttach.FilterCategory.None)
-				this.lastCategory = agent->Category;
-
-			return;
-		}
-
-		if (--this.restoreTicks > 0)
-			return;
-
-		if (this.categoryToRestore == AgentMateriaAttach.FilterCategory.None)
-			return;
-
-		SelectTab(this.categoryToRestore);
-		this.lastCategory = this.categoryToRestore;
-
+		if (agent->Category != AgentMateriaAttach.FilterCategory.None)
+			this.lastCategory = agent->Category;
 	}
 
 	public void DrawTab() {
 		bool enabled = Plugin.Config.MeldWindowKeepOpen;
-		if (ImGui.Checkbox("Reopen the meld window after each meld", ref enabled)) {
+		if (Chrome.ToggleRow("##meld_keep", "Reopen the meld window after each meld", ref enabled)) {
 			Plugin.Config.MeldWindowKeepOpen = enabled;
 			Plugin.Config.Save();
 		}
@@ -186,7 +210,7 @@ internal sealed unsafe class MeldWindowKeeper: IDisposable {
 		ImGui.Spacing();
 
 		bool autoAccept = Plugin.Config.MeldAutoAccept;
-		if (ImGui.Checkbox("Accept incoming meld requests automatically", ref autoAccept)) {
+		if (Chrome.ToggleRow("##meld_accept", "Accept incoming meld requests automatically", ref autoAccept)) {
 			Plugin.Config.MeldAutoAccept = autoAccept;
 			Plugin.Config.Save();
 		}

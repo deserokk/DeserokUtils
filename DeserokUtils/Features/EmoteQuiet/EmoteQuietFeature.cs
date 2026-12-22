@@ -5,6 +5,8 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Command;
 
+using DeserokUtils.UI;
+
 namespace DeserokUtils.Features.EmoteQuiet;
 
 internal sealed class EmoteQuietFeature: IDisposable {
@@ -14,11 +16,15 @@ internal sealed class EmoteQuietFeature: IDisposable {
 
 	private readonly EmoteInterceptor interceptor = new();
 	private readonly IncomingEmoteFilter incoming = new();
-	private string newFamily = string.Empty;
 
 	public EmoteQuietFeature() {
 		Plugin.RegisterSub("emotequiet", "Toggle announcing an emote once, then hiding its repeats.", this.OnCommand);
 
+		this.incoming.Sync();
+	}
+
+	public void Sync() {
+		this.interceptor.Sync();
 		this.incoming.Sync();
 	}
 
@@ -72,7 +78,7 @@ internal sealed class EmoteQuietFeature: IDisposable {
 			return;
 		}
 
-		int active = this.interceptor.ActiveWindows().Count();
+		int active = this.interceptor.ActiveWindowCount();
 		Plugin.Chat.Print(
 			$"[EmoteQuiet] {(Plugin.Config.EmoteQuietEnabled ? "ON" : "off")}, "
 			+ $"window {Plugin.Config.EmoteQuietWindowSeconds}s, "
@@ -110,84 +116,79 @@ internal sealed class EmoteQuietFeature: IDisposable {
 
 	public void DrawTab() {
 		this.interceptor.Sync();
+		float s = Chrome.Scale;
 
 		if (!this.interceptor.Available) {
-			ImGui.TextColored(new Vector4(1f, 0.4f, 0.4f, 1f),
+			ImGui.TextColored(Neon.Red,
 				"EmoteManager.ExecuteEmote could not be resolved. Suppression cannot work. See /xllog.");
 			return;
 		}
 
 		bool enabled = Plugin.Config.EmoteQuietEnabled;
-		if (ImGui.Checkbox("Suppress outgoing emote log messages", ref enabled)) {
+		if (Chrome.ToggleRow("##eq_out", "Suppress outgoing emote log messages", ref enabled)) {
 			Plugin.Config.EmoteQuietEnabled = enabled;
 			Plugin.Config.Save();
 			this.interceptor.Sync();
 		}
 
 		bool others = Plugin.Config.EmoteQuietIncomingEnabled;
-		if (ImGui.Checkbox("Hide repeats from other players", ref others)) {
+		if (Chrome.ToggleRow("##eq_in", "Hide repeats from other players", ref others)) {
 			Plugin.Config.EmoteQuietIncomingEnabled = others;
 			Plugin.Config.Save();
 			this.incoming.Sync();
 		}
 
 		ImGui.Spacing();
+		ImGui.TextDisabled("Quiet window (seconds per emote)");
 		int window = Plugin.Config.EmoteQuietWindowSeconds;
-		ImGui.SetNextItemWidth(160f);
-		if (ImGui.InputInt("seconds of quiet, per emote##eq_window", ref window)) {
+		ImGui.SetNextItemWidth(160f * s);
+		if (ImGui.InputInt("##eq_window", ref window))
 			Plugin.Config.EmoteQuietWindowSeconds = Math.Clamp(window, 1, 3600);
+		if (ImGui.IsItemDeactivatedAfterEdit())
 			Plugin.Config.Save();
-		}
 	}
 
 	public void DrawDiagnostics() {
 		this.interceptor.Sync();
 
-		Section("Currently quiet");
-		var active = this.interceptor.ActiveWindows().OrderByDescending(a => a.Remaining).ToList();
-		if (active.Count == 0) {
-			ImGui.TextDisabled("nothing -- the next use of any emote will announce");
+		Chrome.SectionLabel("Currently quiet");
+		int shown = 0;
+		foreach (var (label, remaining) in this.interceptor.ActiveWindows()) {
+			DiagLog.Line($"  {label} -- quiet for another {remaining.TotalSeconds:0}s");
+			shown++;
 		}
-		else {
-			foreach (var (label, remaining) in active)
-				ImGui.BulletText($"{label} -- quiet for another {remaining.TotalSeconds:0}s");
-		}
+		if (shown == 0)
+			DiagLog.Line("nothing -- the next use of any emote will announce");
 
 		ImGui.Spacing();
-		if (ImGui.Button("Clear timers##eq_reset"))
+		if (Chrome.NeonButton("Clear timers##eq_reset", Neon.Accent))
 			this.interceptor.Reset();
 		ImGui.SameLine();
 		ImGui.TextDisabled("/emotequiet reset");
 
 		if (Plugin.Config.EmoteQuietIncomingEnabled) {
-			Section("Incoming");
-			int watching = this.incoming.ActiveWindows().Count();
-			ImGui.TextDisabled(
-				$"hidden so far: {this.incoming.SuppressedCount}  ·  {watching} line(s) currently quiet");
+			ImGui.Spacing();
+			Chrome.SectionLabel("Incoming");
+			int watching = this.incoming.ActiveWindowCount();
+			DiagLog.Line(
+				$"hidden so far: {this.incoming.SuppressedCount}  -  {watching} line(s) currently quiet");
 		}
 
-		Section("Recorder");
+		ImGui.Spacing();
+		Chrome.SectionLabel("Recorder");
 		if (this.interceptor.Sniffing) {
-			ImGui.TextColored(
-				new Vector4(0.4f, 1f, 0.4f, 1f),
+			ImGui.TextColored(Neon.Green,
 				$"recording -- {this.interceptor.SniffRemaining.TotalSeconds:0}s left");
 			ImGui.SameLine();
-			if (ImGui.Button("Stop##eq_sniff"))
+			if (Chrome.NeonButton("Stop##eq_sniff", Neon.Red))
 				this.interceptor.StopSniffing();
 		}
 		else {
-			if (ImGui.Button("Record for 90s##eq_sniff"))
+			if (Chrome.NeonButton("Record for 90s##eq_sniff", Neon.Accent))
 				this.interceptor.StartSniffing(EmoteInterceptor.DefaultSniffDuration);
 			ImGui.SameLine();
 			ImGui.TextDisabled("/emotequiet sniff");
 		}
-	}
-
-	private static void Section(string title) {
-		ImGui.Spacing();
-		ImGui.Separator();
-		ImGui.TextDisabled(title);
-		ImGui.Spacing();
 	}
 
 	public void Dispose() {

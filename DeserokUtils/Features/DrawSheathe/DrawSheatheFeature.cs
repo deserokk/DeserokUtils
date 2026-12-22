@@ -6,6 +6,8 @@ using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.Command;
 
+using DeserokUtils.UI;
+
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 
@@ -115,7 +117,7 @@ internal sealed class DrawSheatheFeature: IDisposable {
 
 		string? tooSoon = this.PressTooSoonBecause();
 		if (tooSoon is not null) {
-			Trace($"press ignored: {tooSoon}");
+			Plugin.Diag($"DrawSheathe: press ignored: {tooSoon}");
 			return;
 		}
 
@@ -234,70 +236,56 @@ internal sealed class DrawSheatheFeature: IDisposable {
 	private const int RepeatCollapseMs = 250;
 
 	public void DrawDiagnostics() {
-
 		this.sniffer.ExpireIfDue();
 
 		bool? weaponOut = WeaponIsOut();
 		string? refused = EmoteRefusedBecause(
 			weaponOut is null ? null : CommandFor(weaponOut.Value));
 
-		Section("Right now");
-		switch (weaponOut) {
-			case true:
-				ImGui.TextColored(new Vector4(0.4f, 1f, 0.4f, 1f), "weapon is OUT");
-				break;
-			case false:
-				ImGui.Text("weapon is away");
-				break;
-			default:
-				ImGui.TextColored(new Vector4(1f, 0.7f, 0.2f, 1f), "no local player to read");
-				break;
-		}
-
+		Chrome.SectionLabel("Right now");
+		string stateText = weaponOut switch {
+			true => "weapon is OUT",
+			false => "weapon is away",
+			null => "no local player to read",
+		};
 		if (weaponOut is not null) {
-			ImGui.SameLine();
-			ImGui.TextDisabled(
-				$"-- {refused ?? "still"}, so a press would {(weaponOut.Value ? "sheathe" : "draw")}"
-				+ $" using {(refused is not null ? "the game's toggle" : "the emote")}");
+			string nextAction = $"{refused ?? "still"}, so a press would {(weaponOut.Value ? "sheathe" : "draw")} using {(refused is not null ? "the game's toggle" : "the emote")}";
+			DiagLog.Line($"{stateText} -- {nextAction}");
 
 			bool? client = ClientSaysUnsheathed();
-			if (client is not null && client != weaponOut)
-				ImGui.TextColored(new Vector4(1f, 0.7f, 0.2f, 1f),
-					$"⚠ the client's own WeaponState.IsUnsheathed says {client} -- these disagree.");
+			if (client is not null && client != weaponOut) {
+				ImGui.TextColored(Neon.Amber,
+					$"client WeaponState.IsUnsheathed says {client} -- disagrees with StatusFlags.");
+				DiagLog.Line($"WARN: WeaponState.IsUnsheathed={client} disagrees with StatusFlags");
+			}
 
-			ImGui.TextDisabled($"game's SheatheCooldown: {Show(SheatheCooldown())}");
+			DiagLog.Line($"game's SheatheCooldown: {Show(SheatheCooldown())}");
+		}
+		else {
+			DiagLog.Line(stateText);
 		}
 
-		Section("Sniffer");
-		ImGui.TextWrapped(
-			"Records what the client actually calls when you press your own draw/sheathe keybind.");
+		ImGui.Spacing();
+		Chrome.SectionLabel("Sniffer");
+		ImGui.TextDisabled("Records what the client calls when you press your own draw/sheathe keybind.");
 		ImGui.Spacing();
 
 		if (this.sniffer.Armed) {
-			ImGui.TextColored(
-				new Vector4(0.4f, 1f, 0.4f, 1f), $"recording -- {this.sniffer.Remaining.TotalSeconds:0}s left");
+			ImGui.TextColored(Neon.Green, $"recording -- {this.sniffer.Remaining.TotalSeconds:0}s left");
 			ImGui.SameLine();
-			if (ImGui.Button("Stop##ds_sniff"))
+			if (Chrome.NeonButton("Stop##ds_sniff", Neon.Red))
 				this.sniffer.Disarm();
 		}
 		else if (!this.sniffer.Available) {
-			ImGui.TextColored(
-				new Vector4(1f, 0.4f, 0.4f, 1f),
+			ImGui.TextColored(Neon.Red,
 				"neither WeaponState function resolved -- nothing to hook. See /xllog.");
 		}
 		else {
-			if (ImGui.Button("Record for 60s##ds_sniff"))
+			if (Chrome.NeonButton("Record for 60s##ds_sniff", Neon.Accent))
 				this.sniffer.Arm(WeaponStateSniffer.DefaultDuration);
 			ImGui.SameLine();
 			ImGui.TextDisabled("or /drawsheathe sniff");
 		}
-	}
-
-	private static void Section(string title) {
-		ImGui.Spacing();
-		ImGui.Separator();
-		ImGui.TextDisabled(title);
-		ImGui.Spacing();
 	}
 
 	public void Dispose() {

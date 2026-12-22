@@ -7,6 +7,8 @@ using Dalamud.Game.Text;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Plugin.Services;
 
+using DeserokUtils.UI;
+
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace DeserokUtils.Features.Repairs;
@@ -107,7 +109,7 @@ internal sealed unsafe class RepairAcceptFeature: IDisposable {
 
 	public void DrawTab() {
 		bool enabled = Plugin.Config.RepairAutoAccept;
-		if (ImGui.Checkbox("Accept repair requests automatically", ref enabled)) {
+		if (Chrome.ToggleRow("##repair_auto", "Accept repair requests automatically", ref enabled)) {
 			Plugin.Config.RepairAutoAccept = enabled;
 			Plugin.Config.Save();
 		}

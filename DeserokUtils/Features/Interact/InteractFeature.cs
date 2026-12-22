@@ -4,6 +4,8 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Command;
 
+using DeserokUtils.UI;
+
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 
 namespace DeserokUtils.Features.Interact;
@@ -76,21 +78,23 @@ internal sealed class InteractFeature: IDisposable {
 		}
 
 		if (player.IsCasting) {
-			Trace("press ignored: already casting (an interaction is in progress)");
+			Plugin.Diag("Interact: press ignored: already casting (an interaction is in progress)");
 			return;
 		}
 		if (DateTime.UtcNow - this.lastInteract < Floor) {
-			Trace(WithinFloorMessage);
+			Plugin.Diag($"Interact: {WithinFloorMessage}");
 			return;
 		}
 
 		var (chosen, how) = Choose(player);
 		if (chosen is null) {
-
-			if (Plugin.Config.InteractRidePillion && PillionRider.TryRide())
+			if (Plugin.Config.InteractRidePillion && PillionRider.TryRide()) {
+				this.lastInteract = DateTime.UtcNow;
+				this.lastResult = "pillion";
 				return;
+			}
 
-			Trace("nothing interactable nearby");
+			Plugin.Diag("Interact: nothing interactable nearby");
 			return;
 		}
 
@@ -128,26 +132,26 @@ internal sealed class InteractFeature: IDisposable {
 			return (hard, "current target");
 
 		Dalamud.Game.ClientState.Objects.Types.IGameObject? best = null;
-		float bestDistance = float.MaxValue;
+		float bestDistSq = Reach * Reach;
+		var playerPos = player.Position;
 
 		foreach (var candidate in Plugin.Objects) {
-			float distance = System.Numerics.Vector3.Distance(candidate.Position, player.Position);
-			if (distance > Reach)
+			float distSq = Vector3.DistanceSquared(candidate.Position, playerPos);
+			if (distSq > Reach * Reach)
 				continue;
 			if (!Interactable(candidate, out string why)) {
-
 				if (Plugin.Verbose)
 					Plugin.Diag($"Interact: ignoring \"{candidate.Name}\" kind={candidate.ObjectKind} "
-						+ $"at {distance:0.#}y -- {why}");
+						+ $"at {MathF.Sqrt(distSq):0.#}y -- {why}");
 				continue;
 			}
-			if (distance < bestDistance) {
+			if (distSq < bestDistSq) {
 				best = candidate;
-				bestDistance = distance;
+				bestDistSq = distSq;
 			}
 		}
 
-		return best is null ? (null, "nothing") : (best, $"nearest at {bestDistance:0.#}y");
+		return best is null ? (null, "nothing") : (best, $"nearest at {MathF.Sqrt(bestDistSq):0.#}y");
 	}
 
 	private const float Reach = 6f;
@@ -255,19 +259,19 @@ internal sealed class InteractFeature: IDisposable {
 
 	public void DrawTab() {
 		bool answer = Plugin.Config.InteractAnswerGimmicks;
-		if (ImGui.Checkbox("Auto-confirm interaction confirmation prompts##interact_gimmick", ref answer)) {
+		if (Chrome.ToggleRow("##interact_gimmick", "Auto-confirm interaction prompts", ref answer)) {
 			Plugin.Config.InteractAnswerGimmicks = answer;
 			Plugin.Config.Save();
 		}
 
 		bool ride = Plugin.Config.InteractRidePillion;
-		if (ImGui.Checkbox("Auto pillion if no interactables nearby##interact_pillion", ref ride)) {
+		if (Chrome.ToggleRow("##interact_pillion", "Auto pillion if no interactables nearby", ref ride)) {
 			Plugin.Config.InteractRidePillion = ride;
 			Plugin.Config.Save();
 		}
 
 		bool talk = Plugin.Config.InteractAdvanceTalk;
-		if (ImGui.Checkbox("Advance NPC dialogue##interact_talk", ref talk)) {
+		if (Chrome.ToggleRow("##interact_talk", "Advance NPC dialogue", ref talk)) {
 			Plugin.Config.InteractAdvanceTalk = talk;
 			Plugin.Config.Save();
 		}
@@ -308,9 +312,9 @@ internal sealed class InteractFeature: IDisposable {
 	}
 
 	public void DrawDiagnostics() {
-		ImGui.TextDisabled($"last press: {this.lastResult}");
-		ImGui.TextDisabled($"last prompt answered: {this.gimmicks.LastAnswer}");
-		ImGui.TextDisabled($"prompts the game lists: {this.gimmicks.KnownPrompts}");
+		DiagLog.Line($"last press: {this.lastResult}");
+		DiagLog.Line($"last prompt answered: {this.gimmicks.LastAnswer}");
+		DiagLog.Line($"prompts the game lists: {this.gimmicks.KnownPrompts}");
 	}
 
 	public void Dispose() {

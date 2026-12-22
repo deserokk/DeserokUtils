@@ -7,9 +7,13 @@ using Dalamud.Game.ClientState.Fates;
 namespace DeserokUtils.Features.FateWatch;
 
 internal sealed class FateTracker {
-	private readonly HashSet<uint> presentLastPoll = new();
+	private HashSet<uint> presentLastPoll = new();
+	private HashSet<uint> seenThisPoll = new();
 
 	private readonly Dictionary<string, HashSet<double>> firedAlerts = new(StringComparer.OrdinalIgnoreCase);
+	private (long AnchorAt, int SlotIndex) lastAlertSlot;
+
+	private static readonly Dictionary<string, (int SampleCount, double Median)> CycleCache = new(StringComparer.OrdinalIgnoreCase);
 
 	private DateTime lastPoll = DateTime.MinValue;
 
@@ -102,32 +106,34 @@ internal sealed class FateTracker {
 	}
 
 	private void PollTable() {
-		var seenThisPoll = new HashSet<uint>();
+		this.seenThisPoll.Clear();
+		bool inTrackedZone = CurrentRotation() is not null;
 
 		foreach (IFate? fate in Plugin.Fates) {
 			if (fate is null)
 				continue;
 
-			seenThisPoll.Add(fate.FateId);
+			this.seenThisPoll.Add(fate.FateId);
 
 			if (this.presentLastPoll.Contains(fate.FateId))
 				continue;
 
 			string name = fate.Name.TextValue;
+			bool tracked = IsTracked(name);
 
-			string line = $"FATE appeared: {name} | id={fate.FateId} lvl={fate.Level} "
-				+ $"terr={Plugin.ClientState.TerritoryType} remaining={fate.TimeRemaining:0}s "
-				+ $"pos=({fate.Position.X:0},{fate.Position.Z:0})";
-			Plugin.Diag(line);
-			Plugin.Log.Information("[PotWatch] " + line);
+			if (tracked || inTrackedZone || Plugin.Verbose) {
+				string line = $"FATE appeared: {name} | id={fate.FateId} lvl={fate.Level} "
+					+ $"terr={Plugin.ClientState.TerritoryType} remaining={fate.TimeRemaining:0}s "
+					+ $"pos=({fate.Position.X:0},{fate.Position.Z:0})";
+				Plugin.Diag(line);
+				Plugin.Log.Information("[PotWatch] " + line);
+			}
 
-			if (IsTracked(name))
+			if (tracked)
 				this.RecordSpawn(name);
 		}
 
-		this.presentLastPoll.Clear();
-		foreach (uint id in seenThisPoll)
-			this.presentLastPoll.Add(id);
+		(this.presentLastPoll, this.seenThisPoll) = (this.seenThisPoll, this.presentLastPoll);
 	}
 
 	private void RecordSpawn(string name) {
@@ -143,6 +149,7 @@ internal sealed class FateTracker {
 				list.Add(Math.Round(gapMinutes, 2));
 				if (list.Count > 20)
 					list.RemoveAt(0);
+				CycleCache.Remove(name);
 
 				Plugin.Diag($"PotWatch: {name} interval measured at {gapMinutes:0.0} min "
 					+ $"(expected about {EffectivePerFateCycle(name):0.#})");
@@ -168,6 +175,7 @@ internal sealed class FateTracker {
 		cfg.LastSeen[name] = now - (long)(minutesAgo * 60);
 		StampPlace(name);
 		this.firedAlerts.Remove(name);
+		this.firedAlerts.Remove("__rotation");
 		cfg.Save();
 
 		double? next = this.MinutesUntilNext(name);
@@ -195,11 +203,17 @@ internal sealed class FateTracker {
 	private void CheckAlerts() {
 		var cfg = Plugin.Config;
 
-		var next = this.NextInRotation();
+		var next = this.NextInRotationSlot();
 		if (next is null)
 			return;
 
-		var (rname, rlabel, rmins) = next.Value;
+		var (rname, rlabel, rmins, anchorAt, slotIndex) = next.Value;
+		var slotKey = (anchorAt, slotIndex);
+		if (slotKey != this.lastAlertSlot) {
+			this.lastAlertSlot = slotKey;
+			this.firedAlerts.Remove("__rotation");
+		}
+
 		if (!this.firedAlerts.TryGetValue("__rotation", out var rfired))
 			this.firedAlerts["__rotation"] = rfired = new HashSet<double>();
 
@@ -219,11 +233,16 @@ internal sealed class FateTracker {
 		double cycle = EffectiveCycle(name) * RotationLength(RotationOf(name));
 		double elapsed = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - last) / 60.0;
 
-		double remaining = cycle - (elapsed % cycle);
-		return remaining;
+		double mod = ((elapsed % cycle) + cycle) % cycle;
+		return cycle - mod;
 	}
 
 	public (string Name, string Label, double Minutes)? NextInRotation() {
+		var slot = this.NextInRotationSlot();
+		return slot is null ? null : (slot.Value.Name, slot.Value.Label, slot.Value.Minutes);
+	}
+
+	private (string Name, string Label, double Minutes, long AnchorAt, int SlotIndex)? NextInRotationSlot() {
 		var cfg = Plugin.Config;
 
 		var rotation = CurrentRotation();
@@ -252,9 +271,11 @@ internal sealed class FateTracker {
 		if (lastIndex < 0)
 			lastIndex = 0;
 
-		string next = rotation.Members[(lastIndex + slotsPassed) % rotation.Members.Count];
+		int count = rotation.Members.Count;
+		int nextIndex = (((lastIndex + slotsPassed) % count) + count) % count;
+		string next = rotation.Members[nextIndex];
 		rotation.Labels.TryGetValue(next, out string? label);
-		return (next, label ?? string.Empty, remaining);
+		return (next, label ?? string.Empty, remaining, lastAt, slotsPassed);
 	}
 
 	public static FateRotation? RotationIn(uint territory)
@@ -266,8 +287,23 @@ internal sealed class FateTracker {
 		=> Plugin.Config.Rotations.FirstOrDefault(
 			r => r.Members.Any(m => string.Equals(m, name, StringComparison.OrdinalIgnoreCase)));
 
-	public static int RotationLength(FateRotation? rotation)
-		=> Math.Max(1, rotation?.Members.Distinct(StringComparer.OrdinalIgnoreCase).Count() ?? 1);
+	public static int RotationLength(FateRotation? rotation) {
+		if (rotation is null || rotation.Members.Count == 0)
+			return 1;
+		int count = 0;
+		for (int i = 0; i < rotation.Members.Count; i++) {
+			bool duplicate = false;
+			for (int j = 0; j < i; j++) {
+				if (string.Equals(rotation.Members[i], rotation.Members[j], StringComparison.OrdinalIgnoreCase)) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (!duplicate)
+				count++;
+		}
+		return Math.Max(1, count);
+	}
 
 	public static double EffectivePerFateCycle(string name)
 		=> EffectiveCycle(name) * RotationLength(RotationOf(name));
@@ -277,10 +313,15 @@ internal sealed class FateTracker {
 		var rotation = RotationOf(name);
 
 		if (cfg.MeasuredIntervals.TryGetValue(name, out var list) && list.Count >= 3) {
-			var sorted = list.OrderBy(x => x).ToList();
-			double perFate = sorted[sorted.Count / 2];
+			if (!CycleCache.TryGetValue(name, out var cached) || cached.SampleCount != list.Count) {
+				var sorted = new double[list.Count];
+				list.CopyTo(sorted);
+				Array.Sort(sorted);
+				cached = (list.Count, sorted[sorted.Length / 2]);
+				CycleCache[name] = cached;
+			}
 
-			return perFate / RotationLength(rotation);
+			return cached.Median / RotationLength(rotation);
 		}
 
 		return rotation?.SlotMinutes ?? 30.0;

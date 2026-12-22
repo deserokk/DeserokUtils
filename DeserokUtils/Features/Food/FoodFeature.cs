@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 
 using Dalamud.Bindings.ImGui;
@@ -7,6 +8,7 @@ using Dalamud.Interface.Textures;
 using Dalamud.Interface.Utility;
 
 using DeserokUtils.Features.Fanfare.Notify;
+using DeserokUtils.UI;
 
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 
@@ -33,8 +35,17 @@ internal sealed class FoodFeature: IDisposable {
 	private DateTime dutyEnteredAt = DateTime.MinValue;
 
 	private static readonly TimeSpan DutySettle = TimeSpan.FromSeconds(4);
+	private static readonly TimeSpan OverlayCheckInterval = TimeSpan.FromMilliseconds(500);
 
 	private DateTime lastNag = DateTime.MinValue;
+
+	private DateTime nextOverlayCheck = DateTime.MinValue;
+	private bool overlayEligible;
+
+	private static readonly Dictionary<uint, sbyte> ExpIndexCache = new();
+
+	private string? cachedRawMessage;
+	private string cachedMessage = "No food buff";
 
 	private ISharedImmediateTexture? icon;
 
@@ -160,10 +171,14 @@ internal sealed class FoodFeature: IDisposable {
 		if (me is null)
 			return 0;
 
-		var job = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.ClassJob>()
-		                     .GetRowOrDefault(me.ClassJob.RowId);
+		uint jobId = me.ClassJob.RowId;
+		if (!ExpIndexCache.TryGetValue(jobId, out sbyte slot)) {
+			var job = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.ClassJob>()
+			                     ?.GetRowOrDefault(jobId);
+			slot = job?.ExpArrayIndex ?? -1;
+			ExpIndexCache[jobId] = slot;
+		}
 
-		var slot = job?.ExpArrayIndex ?? -1;
 		if (slot < 0 || slot >= 32)
 			return 0;
 
@@ -229,9 +244,14 @@ internal sealed class FoodFeature: IDisposable {
 		}
 	}
 
-	private static string Message() {
-		var text = Plugin.Config.FoodMessage.Trim();
-		return text.Length > 0 ? text : "No food buff";
+	private string Message() {
+		string raw = Plugin.Config.FoodMessage;
+		if (!ReferenceEquals(raw, this.cachedRawMessage)) {
+			this.cachedRawMessage = raw;
+			var trimmed = raw.Trim();
+			this.cachedMessage = trimmed.Length > 0 ? trimmed : "No food buff";
+		}
+		return this.cachedMessage;
 	}
 
 	private void Boop() {
@@ -259,8 +279,15 @@ internal sealed class FoodFeature: IDisposable {
 		if (!preview && Plugin.Condition[ConditionFlag.InCombat])
 			return;
 
-		if (!preview && (!this.Relevant() || IsFed()))
-			return;
+		if (!preview) {
+			var now = DateTime.UtcNow;
+			if (now >= this.nextOverlayCheck) {
+				this.nextOverlayCheck = now + OverlayCheckInterval;
+				this.overlayEligible = this.Relevant() && !IsFed();
+			}
+			if (!this.overlayEligible)
+				return;
+		}
 
 		this.icon ??= LoadIcon();
 		if (this.icon?.GetWrapOrDefault() is not { } texture)
@@ -276,13 +303,13 @@ internal sealed class FoodFeature: IDisposable {
 			(viewport.Size.X - size.X) / 2f,
 			(viewport.Size.Y / 2f) - (height * 1.8f));
 
-		var draw = ImGui.GetForegroundDrawList();
+		var draw = ImGui.GetBackgroundDrawList();
 		draw.AddImage(
 			texture.Handle, at, at + size,
 			Vector2.Zero, Vector2.One,
 			ImGui.GetColorU32(new Vector4(1f, 1f, 1f, Plugin.Config.FoodIconAlpha)));
 
-		var label = Message();
+		var label = this.Message();
 		if (label.Length == 0)
 			return;
 
@@ -351,7 +378,8 @@ internal sealed class FoodFeature: IDisposable {
 		var quest = this.QuestInstance(out var questWhy);
 		Row("not a quest instance", !quest, questWhy);
 
-		Row("unfed", !IsFed(), IsFed() ? "Well Fed is up" : string.Empty);
+		bool fed = IsFed();
+		Row("unfed", !fed, fed ? "Well Fed is up" : string.Empty);
 
 		var inDuty = Plugin.Condition[ConditionFlag.BoundByDuty];
 		Row("in scope", inDuty || Plugin.Config.FoodBoopOverworld,
@@ -367,101 +395,122 @@ internal sealed class FoodFeature: IDisposable {
 
 	public void DrawTab() {
 		var changed = false;
+		float s = Chrome.Scale;
+		float avail = ImGui.GetContentRegionAvail().X;
+		float gap = 12f * s;
+		float half = MathF.Max(140f * s, (avail - gap) * 0.5f);
 
+		ImGui.TextDisabled("Reminder text");
 		var message = Plugin.Config.FoodMessage;
-		ImGui.SetNextItemWidth(-(ImGui.GetFontSize() * 11f));
-		if (ImGui.InputTextWithHint("Reminder", "No food buff", ref message, 64)) {
+		ImGui.SetNextItemWidth(avail);
+		if (ImGui.InputTextWithHint("##food_msg", "No food buff", ref message, 64)) {
 			Plugin.Config.FoodMessage = message;
 			changed = true;
 		}
 
 		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+		Chrome.SectionLabel("Triggers");
 
 		var boop = Plugin.Config.FoodBoopOnDuty;
-		if (ImGui.Checkbox("Play a sound when a duty starts without one", ref boop)) {
+		if (Chrome.ToggleRow("##food_duty", "Play sound when a duty starts without food", ref boop)) {
 			Plugin.Config.FoodBoopOnDuty = boop;
 			changed = true;
 		}
 
-		if (boop) {
-			ImGui.Indent(16f);
-
-			var volume = Plugin.Config.FoodVolume;
-			ImGui.SetNextItemWidth(-(ImGui.GetFontSize() * 11f));
-			if (ImGui.SliderFloat("Volume##food", ref volume, 0f, 1f, "%.2f")) {
-				Plugin.Config.FoodVolume = volume;
-				changed = true;
-			}
-
-			if (ImGui.Button("Test##food"))
-				this.Boop();
-
-			ImGui.Unindent(16f);
-		}
-
 		var overworld = Plugin.Config.FoodBoopOverworld;
-		if (ImGui.Checkbox("Remind me in the open world too", ref overworld)) {
+		if (Chrome.ToggleRow("##food_overworld", "Remind in open world too", ref overworld,
+			"For FATE grinding, which the duty trigger cannot see.")) {
 			Plugin.Config.FoodBoopOverworld = overworld;
+			this.nextOverlayCheck = DateTime.MinValue;
 			changed = true;
 		}
 
-		if (overworld) {
-			ImGui.TextDisabled("    For FATE grinding, which the duty trigger cannot see.");
-			ImGui.Indent(16f);
+		var atCap = Plugin.Config.FoodAtMaxLevel;
+		if (Chrome.ToggleRow("##food_cap", "Remind at max level too", ref atCap)) {
+			Plugin.Config.FoodAtMaxLevel = atCap;
+			this.nextOverlayCheck = DateTime.MinValue;
+			changed = true;
+		}
+		ImGui.TextDisabled(atCap ? "Silent in towns." : "Silent in towns and once you hit max level.");
 
-			var minutes = Plugin.Config.FoodNagMinutes;
-			ImGui.SetNextItemWidth(-(ImGui.GetFontSize() * 11f));
-			if (ImGui.SliderInt("At most every##food", ref minutes, 1, 30, "%d min")) {
-				Plugin.Config.FoodNagMinutes = minutes;
+		if (boop || overworld) {
+			ImGui.Spacing();
+			Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+			ImGui.Dummy(new Vector2(0f, 6f * s));
+			Chrome.SectionLabel("Sound");
+
+			ImGui.BeginGroup();
+			ImGui.TextDisabled("Volume");
+			var volume = Plugin.Config.FoodVolume;
+			ImGui.SetNextItemWidth(overworld ? half : MathF.Max(160f * s, avail - 90f * s));
+			if (ImGui.SliderFloat("##food_vol", ref volume, 0f, 1f, "%.2f"))
+				Plugin.Config.FoodVolume = volume;
+			if (ImGui.IsItemDeactivatedAfterEdit())
 				changed = true;
+			ImGui.EndGroup();
+
+			if (overworld) {
+				ImGui.SameLine(0f, gap);
+				ImGui.BeginGroup();
+				ImGui.TextDisabled("Open-world cooldown");
+				var minutes = Plugin.Config.FoodNagMinutes;
+				ImGui.SetNextItemWidth(half);
+				if (ImGui.SliderInt("##food_nag", ref minutes, 1, 30, "%d min"))
+					Plugin.Config.FoodNagMinutes = minutes;
+				if (ImGui.IsItemDeactivatedAfterEdit())
+					changed = true;
+				ImGui.EndGroup();
 			}
 
-			ImGui.Unindent(16f);
+			ImGui.Spacing();
+			if (Chrome.NeonButton("Test Sound##food", Neon.Accent))
+				this.Boop();
 		}
 
 		ImGui.Spacing();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+		Chrome.SectionLabel("Screen icon");
 
 		var showIcon = Plugin.Config.FoodShowIcon;
-		if (ImGui.Checkbox("Put an icon on the screen until I eat", ref showIcon)) {
+		if (Chrome.ToggleRow("##food_icon", "Show icon on screen until I eat", ref showIcon)) {
 			Plugin.Config.FoodShowIcon = showIcon;
+			this.nextOverlayCheck = DateTime.MinValue;
 			changed = true;
 		}
 
 		if (showIcon) {
-			ImGui.Indent(16f);
-
-			var scale = Plugin.Config.FoodIconScale;
-			ImGui.SetNextItemWidth(-(ImGui.GetFontSize() * 11f));
-			if (ImGui.SliderFloat("Size##food", ref scale, 0.5f, 3f, "%.2fx")) {
-				Plugin.Config.FoodIconScale = scale;
-				changed = true;
-			}
-
-			var alpha = Plugin.Config.FoodIconAlpha;
-			ImGui.SetNextItemWidth(-(ImGui.GetFontSize() * 11f));
-			if (ImGui.SliderFloat("Opacity##food", ref alpha, 0.1f, 1f, "%.2f")) {
-				Plugin.Config.FoodIconAlpha = alpha;
-				changed = true;
-			}
-
+			ImGui.SameLine(0f, 18f * s);
 			var preview = Plugin.Config.FoodIconPreview;
-			if (ImGui.Checkbox("Show it now, so I can size it##food", ref preview)) {
+			if (Chrome.ToggleRow("##food_preview", "Preview now", ref preview)) {
 				Plugin.Config.FoodIconPreview = preview;
 				changed = true;
 			}
 
-			ImGui.Unindent(16f);
+			ImGui.Spacing();
+			ImGui.BeginGroup();
+			ImGui.TextDisabled("Size");
+			var scale = Plugin.Config.FoodIconScale;
+			ImGui.SetNextItemWidth(half);
+			if (ImGui.SliderFloat("##food_scale", ref scale, 0.5f, 3f, "%.2fx"))
+				Plugin.Config.FoodIconScale = scale;
+			if (ImGui.IsItemDeactivatedAfterEdit())
+				changed = true;
+			ImGui.EndGroup();
+
+			ImGui.SameLine(0f, gap);
+			ImGui.BeginGroup();
+			ImGui.TextDisabled("Opacity");
+			var alpha = Plugin.Config.FoodIconAlpha;
+			ImGui.SetNextItemWidth(half);
+			if (ImGui.SliderFloat("##food_alpha", ref alpha, 0.1f, 1f, "%.2f"))
+				Plugin.Config.FoodIconAlpha = alpha;
+			if (ImGui.IsItemDeactivatedAfterEdit())
+				changed = true;
+			ImGui.EndGroup();
 		}
-
-		ImGui.Spacing();
-
-		var atCap = Plugin.Config.FoodAtMaxLevel;
-		if (ImGui.Checkbox("Remind me at max level too", ref atCap)) {
-			Plugin.Config.FoodAtMaxLevel = atCap;
-			changed = true;
-		}
-
-		ImGui.TextDisabled(atCap ? "Silent in towns." : "Silent in towns, and once you hit max level.");
 
 		if (changed)
 			Plugin.Config.Save();

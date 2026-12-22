@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 
 using Dalamud.Interface;
 
 using Dalamud.Bindings.ImGui;
+
+using DeserokUtils.UI;
 
 namespace DeserokUtils.Features.EphemeralMarks;
 
@@ -19,6 +22,27 @@ public enum MarkShape {
 
 internal static class MarkShapes {
 	private const uint Shadow = 0xC0000000;
+
+	private static readonly MarkShape[] ShapeOptions = { MarkShape.Reticle, MarkShape.Star, MarkShape.Icon };
+	private static readonly Vector2[] HaloDirs = BuildUnitRing(8, 0f);
+	private static readonly Vector2[] StarDirs = BuildUnitRing(10, -MathF.PI / 2f);
+	private static readonly Dictionary<int, string> GlyphStrings = new();
+
+	private static Vector2[] BuildUnitRing(int count, float startAngle) {
+		var dirs = new Vector2[count];
+		float step = MathF.PI * 2f / count;
+		for (int i = 0; i < count; i++) {
+			float angle = startAngle + i * step;
+			dirs[i] = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+		}
+		return dirs;
+	}
+
+	private static string GlyphText(int codepoint) {
+		if (!GlyphStrings.TryGetValue(codepoint, out string? text))
+			GlyphStrings[codepoint] = text = char.ConvertFromUtf32(codepoint);
+		return text;
+	}
 
 	public static string Label(MarkShape shape) => shape switch {
 		MarkShape.Reticle => "Reticle",
@@ -60,22 +84,40 @@ internal static class MarkShapes {
 	};
 
 	private static (string Name, int Char)[]? allIcons;
+	private static Dictionary<int, string>? iconNames;
 
-	private static (string Name, int Char)[] AllIcons() =>
-		allIcons ??= Enum.GetValues<FontAwesomeIcon>()
+	private static (string Name, int Char)[] AllIcons() {
+		if (allIcons is not null)
+			return allIcons;
+
+		allIcons = Enum.GetValues<FontAwesomeIcon>()
 			.Select(i => (Name: i.ToString(), Char: (int)i))
 			.Where(i => i.Char > 0)
 			.OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
 			.ToArray();
 
+		var names = new Dictionary<int, string>(allIcons.Length);
+		foreach (var (name, ch) in allIcons)
+			names.TryAdd(ch, name);
+		iconNames = names;
+		return allIcons;
+	}
+
+	private static string IconNameFor(int codepoint) {
+		if (iconNames is null)
+			AllIcons();
+		return iconNames!.TryGetValue(codepoint, out string? name) ? name : "pick";
+	}
+
 	private static string iconFilter = string.Empty;
 
 	public static bool GlyphPicker(string id, ref MarkShape shape, ref int glyph, float width = 150f) {
 		bool changed = false;
+		float s = Chrome.Scale;
 
-		ImGui.SetNextItemWidth(width);
+		ImGui.SetNextItemWidth(width * s);
 		if (ImGui.BeginCombo($"##shape{id}", MarkShapes.Label(shape))) {
-			foreach (MarkShape option in new[] { MarkShape.Reticle, MarkShape.Star, MarkShape.Icon }) {
+			foreach (MarkShape option in ShapeOptions) {
 				if (ImGui.Selectable(MarkShapes.Label(option), option == shape)) {
 					shape = option;
 					changed = true;
@@ -89,29 +131,28 @@ internal static class MarkShapes {
 			return changed;
 
 		ImGui.SameLine();
-
-		int chosen = glyph;
-		string current = AllIcons().FirstOrDefault(i => i.Char == chosen).Name ?? "pick";
+		string current = IconNameFor(glyph);
 		if (ImGui.Button($"{current}##pick{id}"))
 			ImGui.OpenPopup($"glyphs{id}");
 
 		if (ImGui.BeginPopup($"glyphs{id}")) {
-			ImGui.SetNextItemWidth(220f);
+			ImGui.SetNextItemWidth(220f * s);
 			string filter = iconFilter;
 			if (ImGui.InputTextWithHint($"##filter{id}", "search 1382 icons", ref filter, 32))
 				iconFilter = filter;
 
-			var matches = iconFilter.Trim().Length == 0
+			string trimmed = iconFilter.Trim();
+			var matches = trimmed.Length == 0
 				? Popular.Select(i => (Name: i.ToString(), Char: (int)i))
-				: AllIcons().Where(i => i.Name.Contains(iconFilter.Trim(), StringComparison.OrdinalIgnoreCase));
+				: AllIcons().Where(i => i.Name.Contains(trimmed, StringComparison.OrdinalIgnoreCase));
 
 			var shown = matches.Take(80).ToList();
 
-			if (ImGui.BeginChild($"list{id}", new Vector2(240f, 260f))) {
+			if (ImGui.BeginChild($"list{id}", new Vector2(240f * s, 260f * s))) {
 				foreach (var (name, code) in shown) {
 
 					using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
-						ImGui.Text(char.ConvertFromUtf32(code));
+						ImGui.Text(GlyphText(code));
 
 					ImGui.SameLine();
 					if (ImGui.Selectable($"{name}##{id}{code}", code == glyph)) {
@@ -139,7 +180,7 @@ internal static class MarkShapes {
 			return;
 		}
 
-		string text = char.ConvertFromUtf32(glyph);
+		string text = GlyphText(glyph);
 		ImGui.PushFont(face);
 		var size = ImGui.CalcTextSize(text);
 		ImGui.PopFont();
@@ -149,11 +190,8 @@ internal static class MarkShapes {
 			MathF.Round(at.Y - 18f * s - size.Y / 2f));
 
 		float halo = MathF.Max(1.4f, 2.2f * s);
-		for (int i = 0; i < 8; i++) {
-			float angle = i * MathF.PI / 4f;
-			var offset = new Vector2(MathF.Cos(angle) * halo, MathF.Sin(angle) * halo);
-			draw.AddText(face, iconPx, origin + offset, Shadow, text);
-		}
+		for (int i = 0; i < HaloDirs.Length; i++)
+			draw.AddText(face, iconPx, origin + HaloDirs[i] * halo, Shadow, text);
 
 		draw.AddText(face, iconPx, origin, colour, text);
 	}
@@ -187,10 +225,8 @@ internal static class MarkShapes {
 
 		Span<Vector2> points = stackalloc Vector2[10];
 		for (int i = 0; i < 10; i++) {
-
-			float angle = -MathF.PI / 2f + i * MathF.PI / 5f;
 			float radius = (i % 2 == 0) ? outer : inner;
-			points[i] = centre + new Vector2(MathF.Cos(angle) * radius, MathF.Sin(angle) * radius);
+			points[i] = centre + StarDirs[i] * radius;
 		}
 
 		Stroke(draw, points, heavy, light, colour);

@@ -7,6 +7,8 @@ using System.Numerics;
 
 using Dalamud.Bindings.ImGui;
 
+using DeserokUtils.UI;
+
 using Penumbra.Api.Enums;
 using Penumbra.Api.IpcSubscribers;
 
@@ -26,6 +28,7 @@ internal sealed class PvpVisibilityFeature: IDisposable {
 
 	private static bool penumbraReady;
 	private static DateTime penumbraCheckedAt = DateTime.MinValue;
+	private static ApiVersion? apiVersionIpc;
 
 	private static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(2);
 
@@ -37,7 +40,8 @@ internal sealed class PvpVisibilityFeature: IDisposable {
 			penumbraCheckedAt = now;
 
 			try {
-				new ApiVersion(Plugin.PluginInterface).Invoke();
+				apiVersionIpc ??= new ApiVersion(Plugin.PluginInterface);
+				apiVersionIpc.Invoke();
 				penumbraReady = true;
 			}
 			catch {
@@ -111,7 +115,7 @@ internal sealed class PvpVisibilityFeature: IDisposable {
 			var result = new AddTemporaryMod(Plugin.PluginInterface)
 				.Invoke(Tag, target.Id, files, string.Empty, Priority);
 
-			this.filesApplied = files.Count;
+			this.filesApplied = result == PenumbraApiEc.Success ? files.Count : 0;
 			this.state = result == PenumbraApiEc.Success
 				? $"applied to {target.Name}"
 				: $"Penumbra said {result}";
@@ -140,16 +144,16 @@ internal sealed class PvpVisibilityFeature: IDisposable {
 
 	public void DrawTab() {
 		if (!PenumbraReady) {
-			ImGui.TextColored(new Vector4(1f, 0.4f, 0.35f, 1f), "Penumbra isn't running.");
+			ImGui.TextColored(Neon.Red, "Penumbra isn't running.");
 			ImGui.TextDisabled("This needs Penumbra to serve the edited copies. Install or enable it, and come back.");
 			return;
 		}
 
 		if (!Plugin.Config.PvpVisibleEnabled)
-			ImGui.TextColored(new Vector4(1f, 0.7f, 0.2f, 1f), "Switched off. Ticking one below switches it on.");
+			ImGui.TextColored(Neon.Amber, "Switched off. Ticking one below switches it on.");
 
 		ImGui.TextDisabled("Ticked limit breaks stay visible on limited battle effects.");
-		ImGui.TextDisabled("Your own game files are copied and edited here; nothing is downloaded.");
+		ImGui.TextDisabled("Your own game files are copied and edited locally; nothing is downloaded.");
 		ImGui.Spacing();
 
 		var jobs = PvpVfx.Jobs;
@@ -162,7 +166,7 @@ internal sealed class PvpVisibilityFeature: IDisposable {
 			var on = Plugin.Config.PvpVisibleMoves.Contains(job.LimitBreak.Key);
 			var charge = job.LimitBreak.Charge > 0 ? $" ({job.LimitBreak.Charge}s gauge)" : string.Empty;
 
-			if (ImGui.Checkbox($"{job.Job,-4} {job.LimitBreak.Name}{charge}##job{job.JobId}", ref on)) {
+			if (Chrome.ToggleRow($"##job{job.JobId}", $"{job.Job,-4} {job.LimitBreak.Name}{charge}", ref on)) {
 				if (on) {
 					Plugin.Config.PvpVisibleMoves.Add(job.LimitBreak.Key);
 					Plugin.Config.PvpVisibleEnabled = true;
@@ -205,10 +209,10 @@ internal sealed class PvpVisibilityFeature: IDisposable {
 		}
 
 		ImGui.Spacing();
-		if (ImGui.Button("Apply again")) this.Apply();
+		if (Chrome.NeonButton("Re-apply##pvp_apply", Neon.Accent)) this.Apply();
 
 		ImGui.SameLine();
-		if (ImGui.Button("Delete the patched copies")) {
+		if (Chrome.NeonButton("Delete Patched Copies##pvp_del", Neon.Red)) {
 			this.Remove();
 
 			try {
@@ -237,6 +241,6 @@ internal sealed class PvpVisibilityFeature: IDisposable {
 
 		foreach (var job in PvpVfx.Jobs)
 		foreach (var move in job.Extras.Prepend(job.LimitBreak).Where(m => Plugin.Config.PvpVisibleMoves.Contains(m.Key)))
-			ImGui.TextDisabled($"   {job.Job} {move.Name}: {string.Join(", ", move.AnimationKeys)}");
+			DiagLog.Line($"   {job.Job} {move.Name}: {string.Join(", ", move.AnimationKeys)}");
 	}
 }

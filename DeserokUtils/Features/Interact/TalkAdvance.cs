@@ -13,9 +13,13 @@ internal static class TalkAdvance {
 
 		var talk = (AtkUnitBase*)(nint)unit;
 
+		var stage = AtkStage.Instance();
+		if (stage is null)
+			return false;
+
 		var evt = new AtkEvent {
 			Listener = (AtkEventListener*)talk,
-			Target = &AtkStage.Instance()->AtkEventTarget,
+			Target = &stage->AtkEventTarget,
 			State = new AtkEventState { StateFlags = (AtkEventStateFlags)132 },
 		};
 		var data = default(AtkEventData);

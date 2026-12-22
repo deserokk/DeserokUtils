@@ -7,6 +7,9 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Chat;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Game.Text.SeStringHandling.Payloads;
+using Dalamud.Interface;
+
+using DeserokUtils.UI;
 
 namespace DeserokUtils.Features.ChatColours;
 
@@ -125,18 +128,26 @@ internal sealed class ChatColourFeature: IDisposable {
 
 	private static SeString? Recolour(SeString source) {
 
-		if (!Plugin.Config.ChatColourOwnName) {
-			var linked = false;
-			foreach (var p in source.Payloads) {
-				if (p is PlayerPayload) {
-					linked = true;
-					break;
-				}
-			}
+		bool ownEnabled = Plugin.Config.ChatColourOwnName;
+		if (ownEnabled)
+			RefreshLocal();
 
-			if (!linked)
-				return null;
+		bool candidate = false;
+		foreach (var p in source.Payloads) {
+			if (p is PlayerPayload) {
+				candidate = true;
+				break;
+			}
+			if (ownEnabled && p is TextPayload tp && tp.Text is not null
+				&& localName.Length > 0
+				&& tp.Text.AsSpan().Trim().Equals(localName.AsSpan(), StringComparison.Ordinal)) {
+				candidate = true;
+				break;
+			}
 		}
+
+		if (!candidate)
+			return null;
 
 		var payloads = new List<Payload>(source.Payloads.Count + 8);
 
@@ -224,17 +235,17 @@ internal sealed class ChatColourFeature: IDisposable {
 	}
 
 	private static ushort? ColourFor(string name, string world, bool auto = false) {
+		var nameSpan = name.AsSpan();
+		var worldSpan = world.AsSpan();
 		foreach (var over in Plugin.Config.ChatColourOverrides) {
-
-			if (!string.Equals(over.Who.Trim(), name, StringComparison.OrdinalIgnoreCase))
+			if (!over.Who.AsSpan().Trim().Equals(nameSpan, StringComparison.OrdinalIgnoreCase))
 				continue;
 
 			if (over.Colour == 0)
 				continue;
 
-			var wanted = over.World.Trim();
-
-			if (wanted.Length == 0 || string.Equals(wanted, world, StringComparison.OrdinalIgnoreCase))
+			var wanted = over.World.AsSpan().Trim();
+			if (wanted.Length == 0 || wanted.Equals(worldSpan, StringComparison.OrdinalIgnoreCase))
 				return over.Colour;
 		}
 
@@ -336,29 +347,32 @@ internal sealed class ChatColourFeature: IDisposable {
 
 	public void DrawTab() {
 		var overrides = Plugin.Config.ChatColourOverrides;
+		float s = Chrome.Scale;
+		float avail = ImGui.GetContentRegionAvail().X;
+		float pillBox = ImGui.GetFrameHeight();
 
 		var only = Plugin.Config.ChatColoursOnlyKnown;
-		if (ImGui.Checkbox("Only colour the people listed below", ref only)) {
+		if (Chrome.ToggleRow("##cc_only", "Only colour the people listed below", ref only)) {
 			Plugin.Config.ChatColoursOnlyKnown = only;
 			Plugin.Config.Save();
 		}
 
 		var own = Plugin.Config.ChatColourOwnName;
-		if (ImGui.Checkbox("Colour my own name too", ref own)) {
+		if (Chrome.ToggleRow("##cc_own", "Colour my own name too", ref own)) {
 			Plugin.Config.ChatColourOwnName = own;
 			Plugin.Config.Save();
 		}
 
-		ImGui.SameLine();
+		ImGui.SameLine(0f, 12f * s);
 		var custom = Plugin.Config.ChatColourOwnCustom;
-		if (ImGui.Checkbox("##ccowncustom", ref custom)) {
+		if (ImGui.Checkbox("custom##ccowncustom", ref custom)) {
 			Plugin.Config.ChatColourOwnCustom = custom;
 			Plugin.Config.Save();
 		}
 
 		ImGui.SameLine();
-		var me = Plugin.Objects.LocalPlayer?.Name.TextValue ?? string.Empty;
-		var shown = Plugin.Config.ChatColourOwnKey != 0 ? Plugin.Config.ChatColourOwnKey : AutoOwnColour(me);
+		RefreshLocal();
+		var shown = Plugin.Config.ChatColourOwnKey != 0 ? Plugin.Config.ChatColourOwnKey : AutoOwnColour(localName);
 		if (Swatch("##ccown", shown, out var mine)) {
 			Plugin.Config.ChatColourOwnKey = mine;
 			Plugin.Config.ChatColourOwnCustom = true;
@@ -366,19 +380,20 @@ internal sealed class ChatColourFeature: IDisposable {
 		}
 
 		ImGui.Spacing();
-		ImGui.TextDisabled(only
-			? "Everybody else is left exactly as the game drew them."
-			: "Everyone gets a colour. These people get one you picked.");
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+		Chrome.SectionLabel("Overrides");
 
-		ImGui.TextDisabled("Leave the world blank to match anyone with that name.");
-		ImGui.TextDisabled("Click a colour to pick freely, or right-click one for the standard set.");
+		ImGui.TextDisabled(only
+			? "Everyone else uses vanilla chat colour. Leave world blank to match any world."
+			: "Everyone gets an automatic colour. Click any swatch to pick from the game's chat palette.");
 		ImGui.Spacing();
 
 		var remove = -1;
 		for (var i = 0; i < overrides.Count; i++) {
 			var entry = overrides[i];
 
-			ImGui.SetNextItemWidth(180f);
+			ImGui.SetNextItemWidth(180f * s);
 			var who = entry.Who;
 			if (ImGui.InputTextWithHint($"##ccw{i}", "First Last", ref who, 48)) {
 				entry.Who = who;
@@ -386,9 +401,9 @@ internal sealed class ChatColourFeature: IDisposable {
 			}
 
 			ImGui.SameLine();
-			ImGui.SetNextItemWidth(110f);
+			ImGui.SetNextItemWidth(115f * s);
 			var world = entry.World;
-			if (ImGui.InputTextWithHint($"##ccworld{i}", "world", ref world, 32)) {
+			if (ImGui.InputTextWithHint($"##ccworld{i}", "world (optional)", ref world, 32)) {
 				entry.World = world;
 				Plugin.Config.Save();
 			}
@@ -400,23 +415,24 @@ internal sealed class ChatColourFeature: IDisposable {
 			}
 
 			ImGui.SameLine();
-			if (ImGui.SmallButton($"x##ccd{i}"))
+			if (Chrome.IconPill($"##ccd{i}", FontAwesomeIcon.Times, pillBox, Neon.Red, subtle: true))
 				remove = i;
+			if (ImGui.IsItemHovered())
+				ImGui.SetTooltip("Remove");
 
 			if (entry.Colour == 0) {
 				ImGui.SameLine();
-				ImGui.TextDisabled("(no colour set)");
+				ImGui.TextColored(Neon.Amber, "(no colour)");
 				if (ImGui.IsItemHovered())
 					ImGui.SetTooltip("Pick a colour, or this row does nothing.");
 			}
 
 			if (!IsKnownWorld(entry.World)) {
 				ImGui.SameLine();
-				ImGui.TextDisabled("(unknown world)");
+				ImGui.TextColored(Neon.Red, "(unknown world)");
 				if (ImGui.IsItemHovered())
 					ImGui.SetTooltip(
-						"No world by that name. This row will never match. Leave it blank to match "
-						+ "anyone with this name.");
+						"No world by that name. This row will never match. Leave it blank to match anyone with this name.");
 			}
 		}
 
@@ -425,60 +441,77 @@ internal sealed class ChatColourFeature: IDisposable {
 			Plugin.Config.Save();
 		}
 
-		if (ImGui.Button("+ Add a person##cc")) {
+		ImGui.Spacing();
+		if (Chrome.NeonButton("+ Add Person##cc", Neon.Accent)) {
 			overrides.Add(new ChatColourOverride { Colour = ChatPalette.KeyFor(overrides.Count) });
 			Plugin.Config.Save();
 		}
 	}
 
-	private static readonly Dictionary<string, Vector3> WheelState = new();
-
 	private static bool Swatch(string id, ushort current, out ushort picked) {
 		picked = current;
+		float s = Chrome.Scale;
+		float box = ImGui.GetFrameHeight();
 
-		var raw = WheelState.TryGetValue(id, out var held) ? held : ChatPalette.RgbFor(current);
+		var currentRgb = ChatPalette.RgbFor(current);
+		if (ImGui.ColorButton($"{id}_btn", new Vector4(currentRgb, 1f),
+				ImGuiColorEditFlags.NoTooltip, new Vector2(box, box)))
+			ImGui.OpenPopup($"{id}_pal");
 
-		if (ImGui.ColorEdit3(id, ref raw, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoLabel))
-			WheelState[id] = raw;
+		if (ImGui.IsItemHovered())
+			ImGui.SetTooltip(current == 0 ? "Pick a chat colour" : $"Chat colour #{current} (click to change)");
 
-		if (ImGui.IsItemDeactivatedAfterEdit() && WheelState.TryGetValue(id, out var settled))
-			WheelState[id] = ChatPalette.RgbFor(ChatPalette.NearestKey(settled));
+		bool changed = false;
+		if (ImGui.BeginPopup($"{id}_pal")) {
+			float cell = MathF.Round(24f * s);
+			var cellSize = new Vector2(cell, cell);
+			const int cols = 12;
 
-		var landed = ChatPalette.NearestKey(raw);
+			var all = ChatPalette.Every;
+			ImGui.TextDisabled($"Game chat colours ({all.Count})");
+			ImGui.Spacing();
 
-		if (ImGui.BeginPopupContextItem($"{id}_quick")) {
-			var quick = ChatPalette.Colours;
-			for (var i = 0; i < quick.Count; i++) {
-				if (i % 8 != 0) ImGui.SameLine();
+			for (var i = 0; i < all.Count; i++) {
+				if (i % cols != 0)
+					ImGui.SameLine(0f, 3f * s);
 
-				var (key, colour) = quick[i];
-				if (ImGui.ColorButton($"{id}_q{key}", new Vector4(colour, 1f),
-						ImGuiColorEditFlags.NoTooltip, new Vector2(22f, 22f))) {
+				var (key, rgb) = all[i];
+				bool isSelected = key == current;
 
-					WheelState[id] = colour;
-					landed = key;
+				if (isSelected)
+					ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, MathF.Max(2f, 2f * s));
+
+				if (ImGui.ColorButton($"{id}_e{key}", new Vector4(rgb, 1f),
+						ImGuiColorEditFlags.NoTooltip, cellSize)) {
+					picked = key;
+					changed = true;
 					ImGui.CloseCurrentPopup();
 				}
+
+				if (isSelected)
+					ImGui.PopStyleVar();
+
+				if (ImGui.IsItemHovered())
+					ImGui.SetTooltip($"UIColor #{key}");
 			}
 
 			ImGui.EndPopup();
 		}
 
-		if (landed == current)
-			return false;
-
-		picked = landed;
-		return true;
+		return changed;
 	}
 
 	public void DrawDiagnostics() {
 		var colours = ChatPalette.Colours;
-		ImGui.TextDisabled($"palette: {colours.Count} colours derived from the UIColor sheet");
+		var every = ChatPalette.Every;
+		DiagLog.Line($"auto palette: {colours.Count} distinct colours ({every.Count} total readable in UIColor)");
 
+		float cell = MathF.Round(22f * Chrome.Scale);
+		var cellSize = new Vector2(cell, cell);
 		for (var i = 0; i < colours.Count; i++) {
-			if (i % 8 != 0) ImGui.SameLine();
+			if (i % 12 != 0) ImGui.SameLine(0f, 3f * Chrome.Scale);
 			var (key, rgb) = colours[i];
-			ImGui.ColorButton($"##pal{key}", new Vector4(rgb, 1f), ImGuiColorEditFlags.None, new Vector2(22f, 22f));
+			ImGui.ColorButton($"##pal{key}", new Vector4(rgb, 1f), ImGuiColorEditFlags.None, cellSize);
 		}
 	}
 }

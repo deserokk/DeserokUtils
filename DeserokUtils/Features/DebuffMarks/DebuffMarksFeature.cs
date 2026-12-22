@@ -5,8 +5,10 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.Command;
+using Dalamud.Interface;
 
 using DeserokUtils.Features.EphemeralMarks;
+using DeserokUtils.UI;
 
 namespace DeserokUtils.Features.DebuffMarks;
 
@@ -16,14 +18,16 @@ internal sealed class DebuffMarksFeature: IDisposable {
 	public string Summary => "Puts an icon over the head of anyone carrying a status you name.";
 
 	private static readonly TimeSpan ScanInterval = TimeSpan.FromMilliseconds(100);
+	private static readonly DebuffMark DefaultPreview = new();
 
 	private readonly MarkFont font = new(MarkFace.Icons);
 
 	private readonly List<(ulong Id, int Entry, int Slot)> hits = new();
 	private readonly Dictionary<ulong, Vector2> smoothed = new();
 	private readonly HashSet<ulong> seenThisFrame = new();
+	private readonly List<ulong> staleScratch = new();
 
-	private readonly Dictionary<string, uint[]> resolved = new(StringComparer.OrdinalIgnoreCase);
+	private Dictionary<string, uint[]>? statusIndex;
 
 	private DateTime lastScan = DateTime.MinValue;
 	private DateTime lastFrame = DateTime.UtcNow;
@@ -56,8 +60,13 @@ internal sealed class DebuffMarksFeature: IDisposable {
 	}
 
 	public void Tick() {
-		if (!Plugin.Config.DebuffMarksEnabled || Plugin.Config.DebuffMarks.Count == 0)
+		if (!Plugin.Config.DebuffMarksEnabled || Plugin.Config.DebuffMarks.Count == 0) {
+			if (this.hits.Count > 0)
+				this.hits.Clear();
+			if (this.smoothed.Count > 0)
+				this.smoothed.Clear();
 			return;
+		}
 		if (DateTime.UtcNow - this.lastScan < ScanInterval)
 			return;
 
@@ -205,7 +214,7 @@ internal sealed class DebuffMarksFeature: IDisposable {
 		}
 
 		if (preview && Plugin.Objects.LocalPlayer is { } me) {
-			var watch = Plugin.Config.DebuffMarks.Count > 0 ? Plugin.Config.DebuffMarks[0] : new DebuffMark();
+			var watch = Plugin.Config.DebuffMarks.Count > 0 ? Plugin.Config.DebuffMarks[0] : DefaultPreview;
 			var head = me.Position with { Y = me.Position.Y + Plugin.Config.DebuffMarksHeight };
 			if (Plugin.GameGui.WorldToScreen(head, out Vector2 self)) {
 				self.Y -= Plugin.Config.DebuffMarksLift * scale;
@@ -215,10 +224,13 @@ internal sealed class DebuffMarksFeature: IDisposable {
 		}
 
 		if (this.smoothed.Count > this.seenThisFrame.Count) {
-			foreach (ulong stale in new List<ulong>(this.smoothed.Keys)) {
-				if (!this.seenThisFrame.Contains(stale))
-					this.smoothed.Remove(stale);
+			this.staleScratch.Clear();
+			foreach (ulong id in this.smoothed.Keys) {
+				if (!this.seenThisFrame.Contains(id))
+					this.staleScratch.Add(id);
 			}
+			foreach (ulong stale in this.staleScratch)
+				this.smoothed.Remove(stale);
 		}
 	}
 
@@ -237,41 +249,59 @@ internal sealed class DebuffMarksFeature: IDisposable {
 	}
 
 	public void DrawTab() {
+		float s = Chrome.Scale;
+		float avail = ImGui.GetContentRegionAvail().X;
+
 		bool preview = Plugin.Config.DebuffMarksPreview;
-		if (ImGui.Checkbox("Show one on me (for positioning)##debuffs", ref preview)) {
+		if (Chrome.ToggleRow("##debuffsPreview", "Show one on me (for positioning)", ref preview)) {
 			Plugin.Config.DebuffMarksPreview = preview;
 			Plugin.Config.Save();
 		}
 
+		ImGui.Spacing();
+
+		float gap = 12f * s;
+		float colW = MathF.Max(110f * s, (avail - gap * 2f) / 3f);
+
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Size");
+		ImGui.SetNextItemWidth(colW);
 		float scale = Plugin.Config.DebuffMarksScale;
-		ImGui.SetNextItemWidth(160f);
-		if (ImGui.SliderFloat("Size##debuffs", ref scale, 0.4f, 2.5f, "%.2fx"))
+		if (ImGui.SliderFloat("##debuffsScale", ref scale, 0.4f, 2.5f, "%.2fx"))
 			Plugin.Config.DebuffMarksScale = scale;
-
 		if (ImGui.IsItemDeactivatedAfterEdit())
 			Plugin.Config.Save();
+		ImGui.EndGroup();
 
+		ImGui.SameLine(0f, gap);
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Anchor height");
+		ImGui.SetNextItemWidth(colW);
 		float height = Plugin.Config.DebuffMarksHeight;
-		ImGui.SetNextItemWidth(160f);
-		if (ImGui.SliderFloat("Anchor height##debuffs", ref height, 0f, 4f, "%.2f yalms"))
+		if (ImGui.SliderFloat("##debuffsHeight", ref height, 0f, 4f, "%.2f y"))
 			Plugin.Config.DebuffMarksHeight = height;
-
 		if (ImGui.IsItemDeactivatedAfterEdit())
 			Plugin.Config.Save();
+		ImGui.EndGroup();
 
+		ImGui.SameLine(0f, gap);
+		ImGui.BeginGroup();
+		ImGui.TextDisabled("Clearance");
+		ImGui.SetNextItemWidth(colW);
 		float lift = Plugin.Config.DebuffMarksLift;
-		ImGui.SetNextItemWidth(160f);
-		if (ImGui.SliderFloat("Clearance##debuffs", ref lift, 0f, 120f, "%.0f px"))
+		if (ImGui.SliderFloat("##debuffsLift", ref lift, 0f, 120f, "%.0f px"))
 			Plugin.Config.DebuffMarksLift = lift;
-
 		if (ImGui.IsItemDeactivatedAfterEdit())
 			Plugin.Config.Save();
+		ImGui.EndGroup();
 
 		ImGui.Spacing();
-		ImGui.Separator();
+		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
+		ImGui.Dummy(new Vector2(0f, 6f * s));
+		ImGui.TextDisabled("Type the status name as the game spells it, then pick a shape and colour.");
 		ImGui.Spacing();
-		ImGui.TextWrapped("Type the status name exactly as the game spells it, then pick a shape and colour.");
-		ImGui.Spacing();
+
+		float pillBox = ImGui.GetFrameHeight();
 
 		for (int i = 0; i < Plugin.Config.DebuffMarks.Count; i++) {
 			var entry = Plugin.Config.DebuffMarks[i];
@@ -283,7 +313,7 @@ internal sealed class DebuffMarksFeature: IDisposable {
 			}
 
 			ImGui.SameLine();
-			ImGui.SetNextItemWidth(150f);
+			ImGui.SetNextItemWidth(150f * s);
 			string name = entry.Status;
 			if (ImGui.InputText($"##debuffName{i}", ref name, 48)) {
 				entry.Status = name;
@@ -301,7 +331,7 @@ internal sealed class DebuffMarksFeature: IDisposable {
 			else if (ids is null)
 				ImGui.TextDisabled("...");
 			else if (ids.Length == 0)
-				ImGui.TextColored(new Vector4(1f, 0.4f, 0.4f, 1f), "no such status");
+				ImGui.TextColored(Neon.Red, "no such status");
 			else
 				ImGui.TextDisabled(ids.Length == 1 ? $"#{ids[0]}" : $"{ids.Length} ids");
 
@@ -329,31 +359,33 @@ internal sealed class DebuffMarksFeature: IDisposable {
 			}
 
 			if (ImGui.IsItemHovered())
-				ImGui.SetTooltip("Only count the status when YOU applied it. Most combat statuses are\nattributed to their caster, so leaving this off can mark the wrong target.");
+				ImGui.SetTooltip("Only count the status when you applied it. Most combat statuses are\nattributed to their caster, so leaving this off can mark the wrong target.");
 
 			ImGui.SameLine();
-			if (ImGui.Button($"Remove##debuffDel{i}")) {
+			if (Chrome.IconPill($"##debuffDel{i}", FontAwesomeIcon.Times, pillBox, Neon.Red, subtle: true)) {
 				Plugin.Config.DebuffMarks.RemoveAt(i);
 				Plugin.Config.Save();
 				break;
 			}
+			if (ImGui.IsItemHovered())
+				ImGui.SetTooltip("Remove");
 		}
 
 		ImGui.Spacing();
-		if (ImGui.Button("+ Watch a status##debuffs")) {
+		if (Chrome.NeonButton("+ Watch Status##debuffs", Neon.Accent)) {
 			Plugin.Config.DebuffMarks.Add(new DebuffMark());
 			Plugin.Config.Save();
 		}
 	}
 
 	public void DrawDiagnostics() {
-		ImGui.TextDisabled($"marked right now: {this.hits.Count}");
+		DiagLog.Line($"marked right now: {this.hits.Count}");
 
 		foreach (var (id, entry, _) in this.hits) {
 			var watched = entry >= 0 && entry < Plugin.Config.DebuffMarks.Count
 				? Plugin.Config.DebuffMarks[entry].Status
 				: "?";
-			ImGui.BulletText($"{id:X}  {watched}");
+			DiagLog.Line($"  {id:X}  {watched}");
 		}
 	}
 
@@ -362,7 +394,10 @@ internal sealed class DebuffMarksFeature: IDisposable {
 		if (wanted.Length == 0)
 			return Array.Empty<uint>();
 
-		return this.resolved.TryGetValue(wanted, out uint[]? cached) ? cached : null;
+		if (this.statusIndex is null)
+			return null;
+
+		return this.statusIndex.TryGetValue(wanted, out uint[]? ids) ? ids : Array.Empty<uint>();
 	}
 
 	private uint[] IdsFor(string name) {
@@ -370,21 +405,33 @@ internal sealed class DebuffMarksFeature: IDisposable {
 		if (wanted.Length == 0)
 			return Array.Empty<uint>();
 
-		if (this.resolved.TryGetValue(wanted, out uint[]? cached))
-			return cached;
+		var index = this.EnsureStatusIndex();
+		return index.TryGetValue(wanted, out uint[]? ids) ? ids : Array.Empty<uint>();
+	}
 
-		var found = new List<uint>();
+	private Dictionary<string, uint[]> EnsureStatusIndex() {
+		if (this.statusIndex is not null)
+			return this.statusIndex;
+
+		var grouped = new Dictionary<string, List<uint>>(StringComparer.OrdinalIgnoreCase);
 		var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Status>();
 		if (sheet is not null) {
 			foreach (var row in sheet) {
-				if (string.Equals(row.Name.ExtractText(), wanted, StringComparison.OrdinalIgnoreCase))
-					found.Add(row.RowId);
+				string text = row.Name.ExtractText().Trim();
+				if (text.Length == 0)
+					continue;
+				if (!grouped.TryGetValue(text, out var list))
+					grouped[text] = list = new List<uint>(1);
+				list.Add(row.RowId);
 			}
 		}
 
-		Plugin.Log.Information($"DebuffMarks: \"{wanted}\" resolved to {found.Count} status id(s): "
-			+ (found.Count > 0 ? string.Join(", ", found) : "none"));
-		return this.resolved[wanted] = found.ToArray();
+		var built = new Dictionary<string, uint[]>(grouped.Count, StringComparer.OrdinalIgnoreCase);
+		foreach (var (k, v) in grouped)
+			built[k] = v.ToArray();
+
+		Plugin.Diag($"DebuffMarks: indexed {built.Count} unique status names.");
+		return this.statusIndex = built;
 	}
 
 	public void Dispose() {
