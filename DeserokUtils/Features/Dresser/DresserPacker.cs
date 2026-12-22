@@ -832,6 +832,18 @@ internal sealed unsafe class DresserPacker {
 		var items = Plugin.Data.GetExcelSheet<Item>();
 
 		foreach (var itemId in job.ItemIds) {
+			if (!Search(Bags, itemId, out var container, out var bagSlot)) continue;
+			var bag = Array.IndexOf(Bags, container);
+			if (bag < 0) continue;
+
+			var row = DresserList.RowForBagSlot(bag, bagSlot);
+			if (row >= 0) {
+				DresserLog.Trace($"  list: {ItemName(itemId)} ({container} slot {bagSlot}) is row {row}");
+				return row;
+			}
+		}
+
+		foreach (var itemId in job.ItemIds) {
 			if (items?.GetRowOrDefault(itemId) is not { } item) continue;
 
 			var row = DresserList.RowForIcon(item.Icon);
@@ -1037,7 +1049,7 @@ internal sealed unsafe class DresserPacker {
 
 				for (var i = 0; i < page->Size; i++) {
 					var item = page->GetInventorySlot(i);
-					if (item is not null && item->ItemId == itemId) count++;
+					if (item is not null && DresserCache.PureItemId(item->ItemId) == itemId) count++;
 				}
 			}
 		}
@@ -1083,7 +1095,7 @@ internal sealed unsafe class DresserPacker {
 
 			for (var i = 0; i < page->Size; i++) {
 				var item = page->GetInventorySlot(i);
-				if (item is null || item->ItemId != itemId) continue;
+				if (item is null || DresserCache.PureItemId(item->ItemId) != itemId) continue;
 
 				DresserLog.Trace($"        found in {bag} slot {i}");
 				found = true;
@@ -1250,7 +1262,7 @@ internal sealed unsafe class DresserPacker {
 
 			for (var i = 0; i < page->Size; i++) {
 				var item = page->GetInventorySlot(i);
-				if (item is null || item->ItemId != itemId) continue;
+				if (item is null || DresserCache.PureItemId(item->ItemId) != itemId) continue;
 
 				container = bag;
 				slot = (ushort)i;

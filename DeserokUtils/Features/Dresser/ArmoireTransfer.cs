@@ -1,5 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Numerics;
+
+using Dalamud.Game.ClientState.Conditions;
 
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
@@ -9,7 +12,7 @@ using FFXIVClientStructs.FFXIV.Component.GUI;
 namespace DeserokUtils.Features.Dresser;
 
 internal sealed unsafe class ArmoireTransfer {
-	internal enum State { Idle, Opening, Unpacking, Restoring, Storing, Done, Failed }
+	internal enum State { Idle, Opening, Unpacking, Restoring, Storing, Reopening, Done, Failed }
 
 	private const int SlotsToLeaveFree = 5;
 
@@ -45,7 +48,7 @@ internal sealed unsafe class ArmoireTransfer {
 	public int Stored { get; private set; }
 	public IReadOnlyList<string> Failed => this.failed;
 	public bool Running
-		=> this.state is State.Opening or State.Unpacking or State.Restoring or State.Storing;
+		=> this.state is State.Opening or State.Unpacking or State.Restoring or State.Storing or State.Reopening;
 
 	public int Unpacked { get; private set; }
 
@@ -101,6 +104,8 @@ internal sealed unsafe class ArmoireTransfer {
 		this.settle = 0;
 		this.waited = 0;
 		this.opens = 0;
+		this.reopens = 0;
+		this.closedDresser = false;
 		this.menuAnswers = 0;
 
 		this.Status = this.state == State.Opening
@@ -139,6 +144,7 @@ internal sealed unsafe class ArmoireTransfer {
 			case State.Opening: this.TickOpening(); break;
 			case State.Unpacking: this.TickUnpack(); break;
 			case State.Restoring: this.TickRestore(); break;
+			case State.Reopening: this.TickReopening(); break;
 			default: this.TickStore(); break;
 		}
 	}
@@ -162,6 +168,20 @@ internal sealed unsafe class ArmoireTransfer {
 
 		if (this.menuAnswers > 0) return;
 
+		if (CloseDresserWindow()) {
+			this.closedDresser = true;
+			DresserLog.Step("  closing glamour dresser before opening Armoire");
+			this.waited = 0;
+			this.settle = Settle;
+			return;
+		}
+
+		if ((Plugin.Condition[ConditionFlag.OccupiedInEvent]
+		     || Plugin.Condition[ConditionFlag.OccupiedInQuestEvent])
+		    && this.waited < 90) {
+			return;
+		}
+
 		if (this.opens >= MaxOpenAttempts) {
 			DresserProbe.Visible("after interacting with the Armoire");
 			this.Fail("Could not open your Armoire. Open it once yourself and try again.");
@@ -174,7 +194,11 @@ internal sealed unsafe class ArmoireTransfer {
 		}
 
 		this.opens++;
-		DresserLog.Step($"  interacting with the Armoire (attempt {this.opens})");
+		var dist = Plugin.Objects.LocalPlayer is { } me
+			? Vector3.Distance(me.Position, armoire.Position)
+			: -1f;
+		DresserLog.Step($"  interacting with \"{armoire.Name}\" ({dist:0.1}y, attempt {this.opens}, "
+			+ $"occupied={Plugin.Condition[ConditionFlag.OccupiedInEvent]})");
 
 		TargetSystem.Instance()->InteractWithObject(
 			(FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)armoire.Address, true);
@@ -182,29 +206,170 @@ internal sealed unsafe class ArmoireTransfer {
 		this.settle = OpenSettle;
 	}
 
-	private static Dalamud.Game.ClientState.Objects.Types.IGameObject? FindArmoire() {
+	private static bool CloseDresserWindow() {
+		var values = stackalloc AtkValue[1];
+		values[0].Type = AtkValueType.Int;
+		values[0].Int = -1;
+
+		var closedAny = false;
+		foreach (var name in new[] { "MiragePrismPrismBoxCrystallize", "MiragePrismPrismBox" }) {
+			var addon = Plugin.GameGui.GetAddonByName(name, 1);
+			if (addon.Address == nint.Zero || !addon.IsVisible) continue;
+
+			var unit = (AtkUnitBase*)addon.Address;
+			unit->FireCallback(1, values, true);
+			closedAny = true;
+		}
+
+		return closedAny;
+	}
+
+	private static HashSet<uint>? armoireIds;
+	private static HashSet<uint>? dresserIds;
+
+	private static HashSet<uint> ArmoireIds() {
+		if (armoireIds is not null) return armoireIds;
+
+		var ids = new HashSet<uint> { ArmoireDataId };
+		var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.EObjName>(Dalamud.Game.ClientLanguage.English);
+		if (sheet is not null) {
+			foreach (var row in sheet) {
+				if (string.Equals(row.Singular.ExtractText(), "armoire", StringComparison.OrdinalIgnoreCase))
+					ids.Add(row.RowId);
+			}
+		}
+
+		armoireIds = ids;
+		return ids;
+	}
+
+	private static HashSet<uint> DresserIds() {
+		if (dresserIds is not null) return dresserIds;
+
+		var ids = new HashSet<uint> { DresserDataId };
+		var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.EObjName>(Dalamud.Game.ClientLanguage.English);
+		if (sheet is not null) {
+			foreach (var row in sheet) {
+				if (string.Equals(row.Singular.ExtractText(), "glamour dresser", StringComparison.OrdinalIgnoreCase))
+					ids.Add(row.RowId);
+			}
+		}
+
+		dresserIds = ids;
+		return ids;
+	}
+
+	private static bool DresserOpen() {
+		var addon = Plugin.GameGui.GetAddonByName("MiragePrismPrismBox", 1);
+		return addon.Address != nint.Zero && addon.IsVisible;
+	}
+
+	private static Dalamud.Game.ClientState.Objects.Types.IGameObject? FindDresser() {
 		var player = Plugin.Objects.LocalPlayer;
 		if (player is null) return null;
+
+		var ids = DresserIds();
+		Dalamud.Game.ClientState.Objects.Types.IGameObject? best = null;
+		var bestDistSq = float.MaxValue;
 
 		foreach (var obj in Plugin.Objects) {
 			if (obj is null) continue;
 			if (obj.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.EventObj) continue;
 			if (!obj.IsTargetable) continue;
-			if (obj.BaseId != ArmoireDataId) continue;
+			if (!ids.Contains(obj.BaseId)
+			    && !string.Equals(obj.Name.TextValue, "Glamour Dresser", StringComparison.OrdinalIgnoreCase))
+				continue;
 
-			return obj;
+			var distSq = Vector3.DistanceSquared(player.Position, obj.Position);
+			if (distSq < bestDistSq) {
+				bestDistSq = distSq;
+				best = obj;
+			}
 		}
 
-		return null;
+		return best;
+	}
+
+	private void TickReopening() {
+		if (DresserOpen()) {
+			DresserLog.Step("  reopened glamour dresser");
+			this.state = State.Done;
+			this.waited = 0;
+			return;
+		}
+
+		if ((Plugin.Condition[ConditionFlag.OccupiedInEvent]
+		     || Plugin.Condition[ConditionFlag.OccupiedInQuestEvent])
+		    && this.waited < 60) {
+			return;
+		}
+
+		if (this.reopens >= MaxOpenAttempts) {
+			DresserLog.Step("  could not reopen glamour dresser; finishing");
+			this.state = State.Done;
+			return;
+		}
+
+		if (FindDresser() is not { } dresser) {
+			DresserLog.Step("  no glamour dresser nearby to reopen; finishing");
+			this.state = State.Done;
+			return;
+		}
+
+		this.reopens++;
+		DresserLog.Step($"  reopening \"{dresser.Name}\" (attempt {this.reopens})");
+		TargetSystem.Instance()->InteractWithObject(
+			(FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)dresser.Address, true);
+		this.settle = OpenSettle;
+	}
+
+	private static Dalamud.Game.ClientState.Objects.Types.IGameObject? FindArmoire() {
+		var player = Plugin.Objects.LocalPlayer;
+		if (player is null) return null;
+
+		var ids = ArmoireIds();
+		Dalamud.Game.ClientState.Objects.Types.IGameObject? best = null;
+		var bestDistSq = float.MaxValue;
+
+		foreach (var obj in Plugin.Objects) {
+			if (obj is null) continue;
+			if (obj.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.EventObj) continue;
+			if (!obj.IsTargetable) continue;
+			if (!ids.Contains(obj.BaseId)
+			    && !string.Equals(obj.Name.TextValue, "Armoire", StringComparison.OrdinalIgnoreCase))
+				continue;
+
+			var distSq = Vector3.DistanceSquared(player.Position, obj.Position);
+			if (distSq < bestDistSq) {
+				bestDistSq = distSq;
+				best = obj;
+			}
+		}
+
+		if (best is null) {
+			DresserLog.Step("  FindArmoire: none matched. Nearby EventObjs:");
+			foreach (var obj in Plugin.Objects) {
+				if (obj is null || obj.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.EventObj)
+					continue;
+				var d = Vector3.Distance(player.Position, obj.Position);
+				if (d > 10f) continue;
+				DresserLog.Step($"    \"{obj.Name}\" baseId={obj.BaseId} dist={d:0.1}y targetable={obj.IsTargetable}");
+			}
+		}
+
+		return best;
 	}
 
 	private const uint ArmoireDataId = 2005630;
+	private const uint DresserDataId = 2009439;
 
 	private const int MaxOpenAttempts = 3;
 
 	private const int OpenSettle = 60;
 
 	private int opens;
+	private int reopens;
+	private bool closedDresser;
 
 	private int menuAnswers;
 
@@ -490,6 +655,18 @@ internal sealed unsafe class ArmoireTransfer {
 	}
 
 	private void GiveUpOnCurrent(string why) {
+		if (this.state == State.Reopening) {
+			DresserLog.Step($"  reopen timed out ({why}); finishing");
+			this.state = State.Done;
+			this.waited = 0;
+			return;
+		}
+
+		if (this.state == State.Opening) {
+			DresserLog.Step($"  OPENING FAILED: {why}");
+			this.Fail($"Could not open your Armoire ({why}). Open it once yourself and try again.");
+			return;
+		}
 
 		if (this.dissolving is { } outfit) {
 			this.failed.Add($"{outfit.Name} ({why})");
@@ -552,6 +729,13 @@ internal sealed unsafe class ArmoireTransfer {
 		DresserLog.Step($"=== ARMOIRE DONE: {this.Status} ===");
 
 		foreach (var entry in this.failed) DresserLog.Step($"  failed: {entry}");
+
+		if (this.closedDresser && !DresserOpen()) {
+			this.state = State.Reopening;
+			this.reopens = 0;
+			this.waited = 0;
+			this.settle = Settle;
+		}
 	}
 
 	private static string Plural(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
@@ -559,6 +743,7 @@ internal sealed unsafe class ArmoireTransfer {
 	private void Fail(string why) {
 		this.state = State.Failed;
 		this.Status = why;
+		DresserLog.Step($"ARMOIRE FAILED: {why}");
 		Plugin.Chat.Print($"Dresser: {why}");
 	}
 
@@ -635,7 +820,7 @@ internal sealed unsafe class ArmoireTransfer {
 
 			for (var i = 0; i < page->Size; i++) {
 				var item = page->GetInventorySlot(i);
-				if (item is not null && item->ItemId == itemId) return true;
+				if (item is not null && DresserCache.PureItemId(item->ItemId) == itemId) return true;
 			}
 		}
 
@@ -651,7 +836,7 @@ internal sealed unsafe class ArmoireTransfer {
 
 		for (var i = 0; i < page->Size; i++) {
 			var item = page->GetInventorySlot(i);
-			if (item is not null && item->ItemId == itemId) return true;
+			if (item is not null && DresserCache.PureItemId(item->ItemId) == itemId) return true;
 		}
 
 		return false;
