@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.Command;
 
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -13,7 +16,14 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 
 	private string lastDecision = "nothing yet";
 
-	private readonly System.Collections.Generic.HashSet<string> ambiguityLogged = new();
+	private static readonly TimeSpan InFlightWindow = TimeSpan.FromMilliseconds(1500);
+	private readonly Dictionary<(uint ActionId, ulong TargetId), DateTime> inFlight = new();
+	private static Dictionary<string, uint[]>? statusIndex;
+	private readonly HashSet<string> unknownStatusLogged = new(StringComparer.OrdinalIgnoreCase);
+
+	private readonly record struct OverwriteGuard(string? StatusName, float MinRemainingSeconds);
+
+	private readonly HashSet<string> ambiguityLogged = new();
 
 	public IfMouseoverFeature() {
 		Plugin.Commands.AddHandler("/ifmo", new CommandInfo(this.OnIfMouseover) {
@@ -33,14 +43,21 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 		("/ifmo /ac Clemency {mo}", "Copy##ifmo_0"),
 		("/ifmo /ac Cover {mo|2}", "Copy##ifmo_1"),
 		("/ifmo /ac \"Heart of Corundum\" {mo|2|noop}", "Copy##ifmo_2"),
+		("/ifmo --no-overwrite /ac Aurora {mo|2|noop}", "Copy##ifmo_3"),
 	};
 
 	private void OnIfMouseover(string command, string arguments) {
-		string payload = arguments.Trim();
+		string raw = arguments.Trim();
 
-		if (payload.Length == 0) {
+		if (raw.Length == 0) {
 			Plugin.Log.Warning("/ifmo: called with empty arguments.");
 			Plugin.Diag("/ifmo: nothing to run. Usage: /ifmo /ac Clemency {mo}");
+			return;
+		}
+
+		if (!ParseOverwriteGuard(raw, out var guard, out string payload)) {
+			Plugin.Log.Warning($"/ifmo: malformed --no-overwrite flag in \"{raw}\".");
+			Plugin.Diag($"/ifmo: malformed --no-overwrite flag in \"{raw}\".");
 			return;
 		}
 
@@ -58,7 +75,7 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 			return;
 		}
 
-		if (this.TryRunActionDirect(payload, chain))
+		if (this.TryRunActionDirect(payload, chain, guard))
 			return;
 
 		(string? placeholder, bool send, string why) = DecidePresenceOnly(chain);
@@ -86,7 +103,7 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 		return false;
 	}
 
-	private bool TryRunActionDirect(string payload, string[] chain) {
+	private bool TryRunActionDirect(string payload, string[] chain, OverwriteGuard? guard) {
 		var span = ActionLookup.ActionNameIn(payload);
 		if (span is null)
 			return false;
@@ -153,9 +170,14 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 				+ $"= {who->NameString}: CanUseActionOnTarget={can}, rangeOrLoS={status}{Explain(status)}");
 
 			if (can && status == 0) {
+				if (guard is { } g && this.BlockedByOverwriteGuard(actionId, name, whoId, who->NameString, g))
+					return true;
+
 				bool sent = manager->UseAction(
 					ActionType.Action, actionId, whoId, 0,
 					ActionManager.UseActionMode.Queue, 0, null);
+				if (sent && guard is not null)
+					this.StampInFlight(actionId, whoId);
 				this.lastDecision = $"used <{seg}> -- {name} on {who->NameString}";
 				Trace($"/ifmo: {name} -> {who->NameString} via <{seg}> (UseAction Queue returned {sent})");
 				return true;
@@ -163,12 +185,149 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 		}
 
 		ulong fallbackTarget = Plugin.Targets.Target?.GameObjectId ?? Features.ItemUse.ItemUseFeature.NoTarget;
+		if (guard is { } fg) {
+			ulong checkId = fallbackTarget == Features.ItemUse.ItemUseFeature.NoTarget ? selfId : fallbackTarget;
+			string checkName = Features.ItemUse.ItemUseFeature.NameOf(fallbackTarget);
+			if (this.BlockedByOverwriteGuard(actionId, name, checkId, checkName, fg))
+				return true;
+		}
+
 		bool fallbackSent = manager->UseAction(
 			ActionType.Action, actionId, fallbackTarget, 0,
 			ActionManager.UseActionMode.Queue, 0, null);
+		if (fallbackSent && guard is not null) {
+			ulong stampId = fallbackTarget == Features.ItemUse.ItemUseFeature.NoTarget ? selfId : fallbackTarget;
+			this.StampInFlight(actionId, stampId);
+		}
 		this.lastDecision = $"targeted normally -- nothing in the chain could take {name}";
 		Trace($"/ifmo: fallback {name} -> {Features.ItemUse.ItemUseFeature.NameOf(fallbackTarget)} (UseAction Queue returned {fallbackSent})");
 		return true;
+	}
+
+	private static bool ParseOverwriteGuard(string input, out OverwriteGuard? guard, out string remainder) {
+		const string Flag = "--no-overwrite";
+		guard = null;
+		remainder = input;
+
+		if (!input.StartsWith(Flag, StringComparison.OrdinalIgnoreCase))
+			return true;
+
+		if (input.Length == Flag.Length || !char.IsWhiteSpace(input[Flag.Length]))
+			return false;
+
+		string rest = input[Flag.Length..].TrimStart();
+		string? statusName = null;
+		float minSeconds = 0f;
+
+		if (rest.Length > 0 && rest[0] is '"' or '\'') {
+			char quote = rest[0];
+			int close = rest.IndexOf(quote, 1);
+			if (close <= 1)
+				return false;
+			statusName = rest[1..close].Trim();
+			rest = rest[(close + 1)..].TrimStart();
+		}
+
+		if (rest.Length > 0 && rest[0] != '/') {
+			int sp = rest.IndexOf(' ');
+			string token = sp < 0 ? rest : rest[..sp];
+			if (float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed) && parsed >= 0f) {
+				minSeconds = parsed;
+				rest = sp < 0 ? string.Empty : rest[(sp + 1)..].TrimStart();
+			}
+		}
+
+		if (rest.Length == 0)
+			return false;
+
+		guard = new OverwriteGuard(string.IsNullOrEmpty(statusName) ? null : statusName, minSeconds);
+		remainder = rest;
+		return true;
+	}
+
+	private bool BlockedByOverwriteGuard(
+		uint actionId, string actionName, ulong targetId, string targetName, OverwriteGuard guard) {
+		var now = DateTime.UtcNow;
+		if (targetId != 0 && this.inFlight.TryGetValue((actionId, targetId), out var sentAt)
+			&& now - sentAt < InFlightWindow) {
+			this.lastDecision = $"blocked -- {actionName} already in flight on {targetName}";
+			Trace($"/ifmo: --no-overwrite blocked {actionName} on {targetName} (already sent {(now - sentAt).TotalMilliseconds:0}ms ago)");
+			return true;
+		}
+
+		var targetObj = targetId == 0 ? null : Plugin.Objects.SearchById(targetId);
+		if (targetObj is not IBattleChara chara)
+			return false;
+
+		string statusName = guard.StatusName ?? actionName;
+		uint[] statusIds = StatusIdsFor(statusName);
+		if (statusIds.Length == 0) {
+			if (this.unknownStatusLogged.Add(statusName))
+				Plugin.Log.Warning($"/ifmo: --no-overwrite could not find any status named \"{statusName}\".");
+			return false;
+		}
+
+		uint selfEntityId = Plugin.Objects.LocalPlayer?.EntityId ?? 0;
+		foreach (var st in chara.StatusList) {
+			if (st.SourceId != selfEntityId)
+				continue;
+			if (Array.IndexOf(statusIds, st.StatusId) < 0)
+				continue;
+			if (st.RemainingTime > guard.MinRemainingSeconds) {
+				this.lastDecision = $"blocked -- {targetName} already has {statusName} ({st.RemainingTime:0.0}s)";
+				Trace($"/ifmo: --no-overwrite blocked {actionName} on {targetName} "
+					+ $"({statusName} #{st.StatusId} has {st.RemainingTime:0.0}s > {guard.MinRemainingSeconds:0.#}s)");
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private void StampInFlight(uint actionId, ulong targetId) {
+		if (targetId == 0)
+			return;
+
+		var now = DateTime.UtcNow;
+		this.inFlight[(actionId, targetId)] = now;
+
+		if (this.inFlight.Count > 32) {
+			var stale = new List<(uint, ulong)>();
+			foreach (var (k, t) in this.inFlight) {
+				if (now - t >= InFlightWindow)
+					stale.Add(k);
+			}
+			foreach (var k in stale)
+				this.inFlight.Remove(k);
+		}
+	}
+
+	private static uint[] StatusIdsFor(string name) {
+		string wanted = name.Trim();
+		if (wanted.Length == 0)
+			return Array.Empty<uint>();
+
+		if (statusIndex is null) {
+			var grouped = new Dictionary<string, List<uint>>(StringComparer.OrdinalIgnoreCase);
+			var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Status>();
+			if (sheet is not null) {
+				foreach (var row in sheet) {
+					string text = row.Name.ExtractText().Trim();
+					if (text.Length == 0)
+						continue;
+					if (!grouped.TryGetValue(text, out var list))
+						grouped[text] = list = new List<uint>(1);
+					list.Add(row.RowId);
+				}
+			}
+
+			var built = new Dictionary<string, uint[]>(grouped.Count, StringComparer.OrdinalIgnoreCase);
+			foreach (var (k, v) in grouped)
+				built[k] = v.ToArray();
+			statusIndex = built;
+		}
+
+		return statusIndex.TryGetValue(wanted, out var ids) ? ids : Array.Empty<uint>();
 	}
 
 	private static (string? Placeholder, bool Send, string Why) DecidePresenceOnly(string[] chain) {
@@ -277,6 +436,12 @@ internal sealed unsafe class IfMouseoverFeature: IDisposable {
 
 		ImGui.Spacing();
 		ImGui.TextWrapped("Any standard FFXIV placeholder works (mo, t, f, 2-8, me). Ending with noop skips self on <mo> unless me or 1 is explicitly listed.");
+
+		ImGui.Spacing();
+		UI.Chrome.SectionLabel("Overwrite Prevention");
+		ImGui.Spacing();
+		ImGui.TextWrapped("Prefix with --no-overwrite to block the cast if the chosen target already has your status active (plus a 1.5s mash guard while the first cast is in flight).");
+		ImGui.TextDisabled("Optional: --no-overwrite 3 (allow refresh under 3s) or --no-overwrite \"Status Name\" 3.");
 
 		ImGui.Spacing();
 		UI.Chrome.SectionLabel("Examples");
