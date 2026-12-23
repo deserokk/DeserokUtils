@@ -188,17 +188,22 @@ internal sealed class ChatColourFeature: IDisposable {
 				continue;
 			}
 
+			if (payload.Equals(RawPayload.LinkTerminator)) {
+				pending.Add(payload);
+				Flush();
+				continue;
+			}
+
 			if (payload is not TextPayload text || text.Text is null || text.Text.Length == 0) {
 				pending.Add(payload);
 				continue;
 			}
 
-			var isName = text.Text.Contains(player.PlayerName, StringComparison.Ordinal)
-				|| text.Text.Trim().Contains(' ');
+			int nameAt = text.Text.IndexOf(player.PlayerName, StringComparison.Ordinal);
+			var isName = nameAt >= 0 || text.Text.Trim().Contains(' ');
 
 			if (!isName) {
 				pending.Add(payload);
-				Flush();
 				continue;
 			}
 
@@ -213,17 +218,19 @@ internal sealed class ChatColourFeature: IDisposable {
 
 				payloads.AddRange(pending);
 				pending.Clear();
+				if (nameAt > 0)
+					payloads.Add(new TextPayload(text.Text[..nameAt]));
 				payloads.Add(new UIForegroundPayload(colour));
+				payloads.Add(nameAt > 0 ? new TextPayload(text.Text[nameAt..]) : payload);
+				payloads.Add(new UIForegroundPayload(0));
 			} else {
 
 				payloads.Add(new UIForegroundPayload(colour));
 				payloads.AddRange(pending);
 				pending.Clear();
+				payloads.Add(payload);
+				payloads.Add(new UIForegroundPayload(0));
 			}
-
-			payloads.Add(payload);
-
-			payloads.Add(new UIForegroundPayload(0));
 
 			touched = true;
 			player = null;
