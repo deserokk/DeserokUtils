@@ -155,6 +155,7 @@ internal sealed unsafe class DresserPacker {
 
 		foreach (var d in r.Duplicates)
 			for (var i = 1; i < d.Indices.Count; i++) this.duplicates.Add(d.ItemId);
+		this.duplicates.AddRange(r.SurplusToPull);
 
 		this.loose.Clear();
 
@@ -211,6 +212,18 @@ internal sealed unsafe class DresserPacker {
 			this.settle = 0;
 			this.Status = $"Storing {this.loose.Count} loose piece(s)...";
 			DresserLog.Step($"=== PACK START: {this.loose.Count} loose piece(s), no outfits ===");
+			return;
+		}
+
+		if (this.queue.Count == 0 && this.duplicates.Count > 0) {
+			this.state = State.Duplicates;
+			this.restoreIssued = false;
+			this.restoreAttempts = 0;
+			this.restoreWait = 0;
+			this.waited = 0;
+			this.settle = 0;
+			this.Status = $"Pulling out {this.duplicates.Count} duplicate(s)...";
+			DresserLog.Step($"=== PACK START: {this.duplicates.Count} duplicate(s) to pull ===");
 			return;
 		}
 
@@ -276,6 +289,8 @@ internal sealed unsafe class DresserPacker {
 				this.skipped.Add($"{name} (the game did not respond in time)");
 				this.storingLoose = null;
 				this.looseYesno = 0;
+				this.looseAttempts = 0;
+				this.looseWait = 0;
 				this.waited = 0;
 				return;
 			}
@@ -468,13 +483,27 @@ internal sealed unsafe class DresserPacker {
 
 		if (this.storingLoose is { } sent) {
 			if (FindInBags(sent.ItemId, out _, out _)) {
-
 				if (this.looseYesno == 0) DresserProbe.Text("SelectYesno");
 
 				if (this.looseYesno < MaxYesno && TryFire("SelectYesno", 0)) {
 					this.looseYesno++;
+					this.looseWait = 0;
 					DresserLog.Trace($"  fired: SelectYesno [0] (store {sent.Name})");
 					this.settle = SettleTicks;
+					return;
+				}
+
+				if (this.looseYesno == 0 && ++this.looseWait >= LooseRetryTicks && this.looseAttempts < MaxLooseAttempts) {
+					this.looseWait = 0;
+					if (Search(Bags, sent.ItemId, out var rc, out var rs)) {
+						var rBag = System.Array.IndexOf(Bags, rc);
+						var freshRow = rBag < 0 ? -1 : DresserList.RowForBagSlot(rBag, rs);
+						if (freshRow >= 0 && TryFireCrystallize(freshRow, 0)) {
+							this.looseAttempts++;
+							DresserLog.Step($"  retrying {sent.Name} from fresh row {freshRow} ({rc} slot {rs}, attempt {this.looseAttempts})");
+							this.settle = SettleTicks;
+						}
+					}
 				}
 
 				return;
@@ -485,6 +514,9 @@ internal sealed unsafe class DresserPacker {
 
 			this.packedThisPass++;
 			this.storingLoose = null;
+			this.looseYesno = 0;
+			this.looseAttempts = 0;
+			this.looseWait = 0;
 			this.waited = 0;
 			this.settle = SettleTicks;
 			return;
@@ -497,9 +529,9 @@ internal sealed unsafe class DresserPacker {
 		}
 
 		var piece = this.loose[0];
-		this.loose.RemoveAt(0);
 
 		if (!Search(Bags, piece.ItemId, out var container, out var bagSlot)) {
+			this.loose.RemoveAt(0);
 			DresserLog.Step($"  {piece.Name}: not in the bags any more");
 			this.skipped.Add($"{piece.Name} (not in your bags any more)");
 			return;
@@ -509,17 +541,25 @@ internal sealed unsafe class DresserPacker {
 		var listRow = bag < 0 ? -1 : DresserList.RowForBagSlot(bag, bagSlot);
 
 		if (listRow < 0) {
+			this.loose.RemoveAt(0);
 			DresserLog.Step(
 				$"  {piece.Name}: nothing in the glamour-ready list is at {container} slot {bagSlot}");
 			this.skipped.Add($"{piece.Name} (the game is not offering it as glamour-ready)");
 			return;
 		}
 
+		if (!TryFireCrystallize(listRow, 0)) {
+			this.settle = SettleTicks;
+			return;
+		}
+
+		this.loose.RemoveAt(0);
 		DresserLog.Step($"  storing {piece.Name} from row {listRow} ({container} slot {bagSlot})");
-		TryFireCrystallize(listRow, 0);
 
 		this.storingLoose = piece;
 		this.looseYesno = 0;
+		this.looseAttempts = 1;
+		this.looseWait = 0;
 		this.waited = 0;
 		this.settle = SettleTicks;
 	}
@@ -527,6 +567,10 @@ internal sealed unsafe class DresserPacker {
 	private readonly List<(uint ItemId, string Name)> loose = new();
 	private (uint ItemId, string Name)? storingLoose;
 	private int looseYesno;
+	private int looseAttempts;
+	private int looseWait;
+	private const int LooseRetryTicks = 90;
+	private const int MaxLooseAttempts = 3;
 
 	private static bool TryFireCrystallize(int row, int action) {
 		var addon = Plugin.GameGui.GetAddonByName("MiragePrismPrismBoxCrystallize", 1);

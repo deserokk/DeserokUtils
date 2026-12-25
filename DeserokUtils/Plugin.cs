@@ -90,6 +90,7 @@ public sealed class Plugin: IDalamudPlugin {
 	private Features.Dresser.DresserTooltip? dresserTooltip;
 
 	private readonly FateWatchFeature fateWatch;
+	private readonly Features.FateSync.FateSyncFeature fateSync;
 	private readonly FcBuffsFeature fcBuffs;
 	private readonly EphemeralMarksFeature marks;
 	private readonly Features.AchievementData.AchievementPreload achievements;
@@ -150,6 +151,8 @@ public sealed class Plugin: IDalamudPlugin {
 		this.features.Add(castWatch);
 		this.fateWatch = new FateWatchFeature();
 		this.features.Add(this.fateWatch);
+		this.fateSync = new Features.FateSync.FateSyncFeature();
+		this.features.Add(this.fateSync);
 
 		this.currencyRow = new Features.Currency.CurrencyRowFeature();
 		this.features.Add(this.currencyRow);
@@ -240,6 +243,12 @@ public sealed class Plugin: IDalamudPlugin {
 				Diagnostics = this.fateWatch.DrawDiagnostics,
 				Domains = [Domains.Alerts], Icon = FontAwesomeIcon.Bell,
 				Get = () => Config.FateWatchEnabled, Set = Save(v => Config.FateWatchEnabled = v),
+			},
+			new TabEntry(this.fateSync.TabTitle, this.fateSync.Summary, this.fateSync.DrawTab) {
+				Diagnostics = this.fateSync.DrawDiagnostics,
+				Domains = [Domains.Automation, Domains.Qol], Icon = FontAwesomeIcon.SyncAlt,
+				Get = () => Features.FateSync.FateSyncFeature.AnyEnabled,
+				Set = Features.FateSync.FateSyncFeature.SetEnabled,
 			},
 			new TabEntry(this.fcBuffs.TabTitle, this.fcBuffs.Summary, this.fcBuffs.DrawTab) {
 				Diagnostics = this.fcBuffs.DrawDiagnostics,
@@ -428,6 +437,7 @@ public sealed class Plugin: IDalamudPlugin {
 
 	private void OnFrameworkUpdate(IFramework framework) {
 		this.fateWatch.Tick();
+		this.fateSync.Tick();
 		this.fcBuffs.Tick();
 		this.marks.Tick();
 		this.achievements.Tick();

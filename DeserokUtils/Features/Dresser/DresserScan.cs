@@ -82,6 +82,8 @@ internal sealed unsafe class DresserScan {
 
 		public List<string> ArmoireDuplicate = new();
 
+		public List<uint> SurplusToPull = new();
+
 		public List<(string Item, string Dye)> ExpensiveDyes = new();
 
 		public int SlotsFromAdditions
@@ -90,7 +92,8 @@ internal sealed unsafe class DresserScan {
 		public int SlotsFromNewOutfits
 			=> this.NewOutfits.Sum(o => o.Pieces.Count(p => p.Index != uint.MaxValue) - 1);
 
-		public int SlotsFromDuplicates => this.Duplicates.Sum(d => d.Indices.Count - 1);
+		public int SlotsFromDuplicates
+			=> this.Duplicates.Sum(d => d.Indices.Count - 1) + this.SurplusToPull.Count;
 
 		public int SlotsRecoverable
 			=> this.SlotsFromAdditions + this.SlotsFromNewOutfits + this.SlotsFromDuplicates;
@@ -249,6 +252,11 @@ internal sealed unsafe class DresserScan {
 					result.ArmoireRows.Add(cabinetRow);
 			}
 		}
+		else if (DresserCache.Current is { } cached) {
+
+			foreach (var cabinetRow in cached.Armoire)
+				result.ArmoireRows.Add(cabinetRow);
+		}
 
 		var outfits = new List<(uint Index, uint ItemId)>();
 		var loose = new List<(uint Index, uint ItemId)>();
@@ -265,8 +273,12 @@ internal sealed unsafe class DresserScan {
 			else if (cabinet.TryGetValue(itemId, out var cabinetRow)) {
 				result.LoosePieceIds.Add(itemId);
 
-				if (cabinetLoaded && UIState.Instance()->Cabinet.IsItemInCabinet(cabinetRow))
+				if (result.ArmoireRows.Contains(cabinetRow)) {
 					result.ArmoireDuplicate.Add(ItemName(itemId));
+					bool isDyed = stain0[(int)i] != 0 || stain1[(int)i] != 0;
+					if (!plateItems.Contains(itemId) && !(Plugin.Config.DresserSkipDyed && isDyed))
+						result.SurplusToPull.Add(itemId);
+				}
 				else
 				{
 					result.ArmoireEligible.Add(ItemName(itemId));
@@ -306,10 +318,13 @@ internal sealed unsafe class DresserScan {
 
 					var pureId = DresserCache.PureItemId(item->ItemId);
 
-					if (cabinet.TryGetValue(pureId, out var bagCabinetRow)
-					    && !(cabinetLoaded && UIState.Instance()->Cabinet.IsItemInCabinet(bagCabinetRow))) {
-						result.ArmoireTransfer.Add(
-							(pureId, bagCabinetRow, ItemName(pureId)));
+					if (cabinet.TryGetValue(pureId, out var bagCabinetRow)) {
+						if (!result.ArmoireRows.Contains(bagCabinetRow)) {
+							result.ArmoireTransfer.Add(
+								(pureId, bagCabinetRow, ItemName(pureId)));
+						}
+
+						continue;
 					}
 
 					if (!membership.ContainsKey(pureId)) continue;
@@ -429,6 +444,8 @@ internal sealed unsafe class DresserScan {
 			if (choice.SetItemId == 0) {
 
 				result.RedundantWithOutfit.Add(ItemName(itemId));
+				if (index != FromBags && !plateItems.Contains(itemId))
+					result.SurplusToPull.Add(itemId);
 				continue;
 			}
 
@@ -438,9 +455,11 @@ internal sealed unsafe class DresserScan {
 			list.Add((index, itemId, ItemName(itemId), choice.Slot));
 		}
 
-		foreach (var (setItemId, pieces) in grouped) {
-			result.NewOutfits.Add(new NewOutfit(setItemId, ItemName(setItemId), pieces));
-			if (pieces.Count == 1) result.OutfitsStarted++;
+		if (!Plugin.Config.DresserExistingOnly) {
+			foreach (var (setItemId, pieces) in grouped) {
+				result.NewOutfits.Add(new NewOutfit(setItemId, ItemName(setItemId), pieces));
+				if (pieces.Count == 1) result.OutfitsStarted++;
+			}
 		}
 
 		foreach (var a in result.Additions) {
@@ -484,7 +503,7 @@ internal sealed unsafe class DresserScan {
 			foreach (var piece in o.Pieces) owned.Add(piece.ItemId);
 		}
 
-		var manager2 = InventoryManager.Instance();
+		var manager2 = Plugin.Config.DresserExistingOnly ? null : InventoryManager.Instance();
 		if (manager2 is not null) {
 			var seen = new HashSet<uint>();
 
@@ -497,7 +516,7 @@ internal sealed unsafe class DresserScan {
 					if (item is null || item->ItemId == 0) continue;
 
 					var itemId = item->ItemId > 1_000_000 ? item->ItemId - 1_000_000 : item->ItemId;
-					if (owned.Contains(itemId) || !seen.Add(itemId)) continue;
+					if (owned.Contains(itemId) || cabinet.ContainsKey(itemId) || !seen.Add(itemId)) continue;
 
 					if (items?.GetRowOrDefault(itemId) is not { } row2) continue;
 					if (row2.EquipSlotCategory.RowId == 0 || row2.ItemUICategory.RowId == 62) continue;

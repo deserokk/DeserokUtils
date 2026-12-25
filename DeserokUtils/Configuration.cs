@@ -97,6 +97,8 @@ public sealed class Configuration: IPluginConfiguration {
 
 	public bool DresserArmoire { get; set; } = false;
 
+	public bool DresserExistingOnly { get; set; } = false;
+
 	public bool FateWatchEnabled { get; set; } = false;
 
 	[JsonProperty(ObjectCreationHandling = ReplaceList)]
@@ -135,6 +137,19 @@ public sealed class Configuration: IPluginConfiguration {
 	public Dictionary<string, uint> LastSeenInstance { get; set; } = new();
 
 	public bool DtrEnabled { get; set; } = true;
+
+	public bool FateSyncEnabled { get; set; } = false;
+
+	public bool FateSyncGroundOnly { get; set; } = true;
+
+	public bool FateSyncRestoreStance { get; set; } = true;
+
+	public bool FateSyncSkipInCombat { get; set; } = false;
+
+	public bool DutyRestoreStance { get; set; } = false;
+
+	[JsonProperty(ObjectCreationHandling = ReplaceList)]
+	public HashSet<uint> FateSyncExcludedExpansions { get; set; } = new();
 
 	public bool FcBuffsEnabled { get; set; } = false;
 
