@@ -148,6 +148,8 @@ public sealed class Configuration: IPluginConfiguration {
 
 	public bool DutyRestoreStance { get; set; } = false;
 
+	public bool IgnoreBlankPartitions { get; set; } = false;
+
 	[JsonProperty(ObjectCreationHandling = ReplaceList)]
 	public HashSet<uint> FateSyncExcludedExpansions { get; set; } = new();
 

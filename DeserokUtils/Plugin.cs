@@ -91,6 +91,7 @@ public sealed class Plugin: IDalamudPlugin {
 
 	private readonly FateWatchFeature fateWatch;
 	private readonly Features.FateSync.FateSyncFeature fateSync;
+	private readonly Features.BlankPartitions.BlankPartitionsFeature blankPartitions;
 	private readonly FcBuffsFeature fcBuffs;
 	private readonly EphemeralMarksFeature marks;
 	private readonly Features.AchievementData.AchievementPreload achievements;
@@ -153,6 +154,8 @@ public sealed class Plugin: IDalamudPlugin {
 		this.features.Add(this.fateWatch);
 		this.fateSync = new Features.FateSync.FateSyncFeature();
 		this.features.Add(this.fateSync);
+		this.blankPartitions = new Features.BlankPartitions.BlankPartitionsFeature();
+		this.features.Add(this.blankPartitions);
 
 		this.currencyRow = new Features.Currency.CurrencyRowFeature();
 		this.features.Add(this.currencyRow);
@@ -249,6 +252,12 @@ public sealed class Plugin: IDalamudPlugin {
 				Domains = [Domains.Automation, Domains.Qol], Icon = FontAwesomeIcon.SyncAlt,
 				Get = () => Features.FateSync.FateSyncFeature.AnyEnabled,
 				Set = Features.FateSync.FateSyncFeature.SetEnabled,
+			},
+			new TabEntry(this.blankPartitions.TabTitle, this.blankPartitions.Summary, this.blankPartitions.DrawTab) {
+				Diagnostics = this.blankPartitions.DrawDiagnostics,
+				Domains = [Domains.Qol], Icon = FontAwesomeIcon.BorderAll,
+				Get = () => Config.IgnoreBlankPartitions,
+				Set = Save(v => { Config.IgnoreBlankPartitions = v; this.blankPartitions.SyncNow(); }),
 			},
 			new TabEntry(this.fcBuffs.TabTitle, this.fcBuffs.Summary, this.fcBuffs.DrawTab) {
 				Diagnostics = this.fcBuffs.DrawDiagnostics,
@@ -438,6 +447,7 @@ public sealed class Plugin: IDalamudPlugin {
 	private void OnFrameworkUpdate(IFramework framework) {
 		this.fateWatch.Tick();
 		this.fateSync.Tick();
+		this.blankPartitions.Tick();
 		this.fcBuffs.Tick();
 		this.marks.Tick();
 		this.achievements.Tick();
