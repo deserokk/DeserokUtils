@@ -132,6 +132,13 @@ internal sealed class DresserFeature {
 			Plugin.Config.Save();
 		}
 
+		var existingOnly = Plugin.Config.DresserExistingOnly;
+		if (Chrome.ToggleRow("##dr_existing_only", "Fill existing outfits only", ref existingOnly,
+			"Only adds pieces to outfits you already have and pulls out duplicates. Won't use any new dresser slots.")) {
+			Plugin.Config.DresserExistingOnly = existingOnly;
+			Plugin.Config.Save();
+		}
+
 		var toArmoire = Plugin.Config.DresserArmoire;
 		if (Chrome.ToggleRow("##dr_armoire", "Offer to move pieces into your Armoire", ref toArmoire,
 			"Adds a button to move eligible pieces out of the dresser into free Armoire storage.")) {

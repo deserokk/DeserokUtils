@@ -284,17 +284,31 @@ internal sealed unsafe class DresserOverlay {
 			Chrome.EndCard();
 		}
 
+		var dupCount = result.Duplicates.Count + result.SurplusToPull.Count;
 		var work = result.Additions.Count + result.NewOutfits.Count
-			+ result.Duplicates.Count + result.StoreLoose.Count;
+			+ dupCount + result.StoreLoose.Count;
 
 		Chrome.BeginCard();
 		Chrome.SectionLabel("Outfit Packing");
 		ImGui.Spacing();
 
 		if (work == 0) {
-			ImGui.TextDisabled(result.ArmoireEligible.Count > 0
-				? "No outfits to pack. Check Armoire-eligible pieces above."
-				: "Nothing left to pack.");
+			ImGui.TextDisabled(Plugin.Config.DresserExistingOnly
+				? "No eligible items for existing outfits."
+				: result.ArmoireEligible.Count > 0
+					? "No eligible items to pack. Check Armoire-eligible pieces above."
+					: "No eligible items.");
+			ImGui.Spacing();
+			this.DrawPackingToggles();
+			ImGui.Spacing();
+			if (DresserPacker.Enabled) {
+				var disabledLabel = Plugin.Config.DresserExistingOnly
+					? "Fill Existing Outfits##dresser_pack"
+					: "Pack Outfits##dresser_pack";
+				Chrome.NeonButton(disabledLabel, Neon.Amber, primary: false, disabled: true);
+				if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+					ImGui.SetTooltip("No eligible items to pack.");
+			}
 			Chrome.EndCard();
 			return;
 		}
@@ -323,7 +337,7 @@ internal sealed unsafe class DresserOverlay {
 
 		ImGui.TextDisabled(
 			$"{result.Additions.Count} addition(s) · {result.NewOutfits.Count} new outfit(s) · "
-			+ $"{result.Duplicates.Count} duplicate(s)");
+			+ $"{dupCount} duplicate(s)");
 
 		if (result.InUseByPlate.Count > 0) {
 			ImGui.TextDisabled($"{result.InUseByPlate.Count} piece(s) linked to a glamour plate");
@@ -354,19 +368,14 @@ internal sealed unsafe class DresserOverlay {
 			ImGui.TextDisabled($"{result.SkippedDyed} dyed piece(s) skipped");
 
 		ImGui.Spacing();
-		var skipDyed = Plugin.Config.DresserSkipDyed;
-		if (Chrome.ToggleRow("##dresser_skip_dyed", "Skip dyed pieces", ref skipDyed,
-			    "Packing an item into an outfit removes its dye. Enable to skip dyed items.")) {
-			Plugin.Config.DresserSkipDyed = skipDyed;
-			Plugin.Config.Save();
-			this.userResized = false;
-			this.appliedHeight = 0f;
-			this.feature.Run(quiet: true);
-		}
+		this.DrawPackingToggles();
 
 		ImGui.Spacing();
 		if (DresserPacker.Enabled) {
-			if (Chrome.NeonButton("Pack Outfits##dresser_pack", Neon.Amber, primary: room, disabled: !room))
+			var packLabel = Plugin.Config.DresserExistingOnly
+				? "Fill Existing Outfits##dresser_pack"
+				: "Pack Outfits##dresser_pack";
+			if (Chrome.NeonButton(packLabel, Neon.Amber, primary: room, disabled: !room))
 				this.feature.Packer.Start(result);
 			if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
 				ImGui.SetTooltip(room
@@ -389,6 +398,28 @@ internal sealed unsafe class DresserOverlay {
 		}
 
 		Chrome.EndCard();
+	}
+
+	private void DrawPackingToggles() {
+		var skipDyed = Plugin.Config.DresserSkipDyed;
+		if (Chrome.ToggleRow("##dresser_skip_dyed", "Skip dyed pieces", ref skipDyed,
+			    "Packing into an outfit strips dyes. Turn on to leave dyed gear alone.")) {
+			Plugin.Config.DresserSkipDyed = skipDyed;
+			Plugin.Config.Save();
+			this.userResized = false;
+			this.appliedHeight = 0f;
+			this.feature.Run(quiet: true);
+		}
+
+		var existingOnly = Plugin.Config.DresserExistingOnly;
+		if (Chrome.ToggleRow("##dresser_existing_only", "Fill existing outfits only", ref existingOnly,
+			    "Only adds pieces to outfits you already have and pulls out duplicates. Won't use any new dresser slots.")) {
+			Plugin.Config.DresserExistingOnly = existingOnly;
+			Plugin.Config.Save();
+			this.userResized = false;
+			this.appliedHeight = 0f;
+			this.feature.Run(quiet: true);
+		}
 	}
 
 	private static bool TryGetFooterAnchor(out Vector2 anchor) {
