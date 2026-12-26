@@ -47,6 +47,7 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 
 	private bool hadStanceBeforeDuty;
 	private long stanceSnapshotAt;
+	private bool armedThisDuty;
 	private const long StanceSnapshotMaxAgeMs = 90_000;
 
 	private string lastAction = "nothing yet";
@@ -84,10 +85,14 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 		}
 
 		if (flag == ConditionFlag.BoundByDuty) {
-			if (value)
+			if (value) {
 				this.TryArmDutyStanceRestore();
-			else if (this.restoreFromDuty)
-				this.restoreStancePending = false;
+			}
+			else {
+				this.armedThisDuty = false;
+				if (this.restoreFromDuty)
+					this.restoreStancePending = false;
+			}
 		}
 	}
 
@@ -95,10 +100,14 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 		if (!Plugin.Config.DutyRestoreStance)
 			return;
 
-		if (Plugin.Condition[ConditionFlag.BoundByDuty])
+		if (Plugin.Condition[ConditionFlag.BoundByDuty]) {
 			this.TryArmDutyStanceRestore();
-		else if (this.restoreFromDuty)
-			this.restoreStancePending = false;
+		}
+		else {
+			this.armedThisDuty = false;
+			if (this.restoreFromDuty)
+				this.restoreStancePending = false;
+		}
 	}
 
 	private void SnapshotDutyStance(string source) {
@@ -116,20 +125,26 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 	}
 
 	private void TryArmDutyStanceRestore() {
-		if (!this.hadStanceBeforeDuty || Plugin.ClientState.IsPvP)
+		if (this.armedThisDuty || Plugin.ClientState.IsPvP)
 			return;
 
 		long now = Environment.TickCount64;
-		if (now - this.stanceSnapshotAt > StanceSnapshotMaxAgeMs) {
-			this.hadStanceBeforeDuty = false;
-			return;
+		bool always = Plugin.Config.DutyAlwaysStance;
+		if (!always) {
+			if (!this.hadStanceBeforeDuty)
+				return;
+			if (now - this.stanceSnapshotAt > StanceSnapshotMaxAgeMs) {
+				this.hadStanceBeforeDuty = false;
+				return;
+			}
 		}
 
 		this.hadStanceBeforeDuty = false;
+		this.armedThisDuty = true;
 		this.restoreStancePending = true;
 		this.restoreFromDuty = true;
 		this.restoreStanceDeadline = now + DutyStanceTimeoutMs;
-		Plugin.Diag("FateSync: armed duty tank stance restore");
+		Plugin.Diag($"FateSync: armed duty tank stance ({(always ? "always on" : "restore")})");
 	}
 
 	public void Tick() {
@@ -353,6 +368,15 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 			"Turns your tank stance back on after loading into a duty if it was on before you queued in.")) {
 			cfg.DutyRestoreStance = dutyStance;
 			cfg.Save();
+		}
+
+		if (dutyStance) {
+			bool alwaysStance = cfg.DutyAlwaysStance;
+			if (Chrome.ToggleRow("##fs_duty_always", "Always turn on when zoning into a duty", ref alwaysStance,
+				"Turns tank stance on whenever you load into a duty on a tank, even if it was off beforehand.")) {
+				cfg.DutyAlwaysStance = alwaysStance;
+				cfg.Save();
+			}
 		}
 
 		ImGui.Spacing();

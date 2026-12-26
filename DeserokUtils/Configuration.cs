@@ -148,6 +148,8 @@ public sealed class Configuration: IPluginConfiguration {
 
 	public bool DutyRestoreStance { get; set; } = false;
 
+	public bool DutyAlwaysStance { get; set; } = false;
+
 	public bool IgnoreBlankPartitions { get; set; } = false;
 
 	[JsonProperty(ObjectCreationHandling = ReplaceList)]
