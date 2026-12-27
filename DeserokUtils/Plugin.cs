@@ -92,6 +92,7 @@ public sealed class Plugin: IDalamudPlugin {
 	private readonly FateWatchFeature fateWatch;
 	private readonly Features.FateSync.FateSyncFeature fateSync;
 	private readonly Features.BlankPartitions.BlankPartitionsFeature blankPartitions;
+	private readonly Features.SmartCountdown.SmartCountdownFeature smartCountdown;
 	private readonly FcBuffsFeature fcBuffs;
 	private readonly EphemeralMarksFeature marks;
 	private readonly Features.AchievementData.AchievementPreload achievements;
@@ -156,6 +157,8 @@ public sealed class Plugin: IDalamudPlugin {
 		this.features.Add(this.fateSync);
 		this.blankPartitions = new Features.BlankPartitions.BlankPartitionsFeature();
 		this.features.Add(this.blankPartitions);
+		this.smartCountdown = new Features.SmartCountdown.SmartCountdownFeature();
+		this.features.Add(this.smartCountdown);
 
 		this.currencyRow = new Features.Currency.CurrencyRowFeature();
 		this.features.Add(this.currencyRow);
@@ -217,6 +220,8 @@ public sealed class Plugin: IDalamudPlugin {
 		this.keybinds.Register("interact", "Interact", () => Config.InteractKey, interact.Press);
 		this.keybinds.Register("drawsheathe", "Draw / sheathe", () => Config.DrawSheatheKey, drawSheathe.Press,
 			repeats: false);
+		this.keybinds.Register("smartcd", "Smart countdown", () => Config.SmartCdKey, () => this.smartCountdown.Trigger(),
+			repeats: false);
 		this.keybinds.Register("openwindow", "Open this window", () => Config.OpenWindowKey, () => OpenWindow(),
 			repeats: false);
 
@@ -258,6 +263,11 @@ public sealed class Plugin: IDalamudPlugin {
 				Domains = [Domains.Qol], Icon = FontAwesomeIcon.BorderAll,
 				Get = () => Config.IgnoreBlankPartitions,
 				Set = Save(v => { Config.IgnoreBlankPartitions = v; this.blankPartitions.SyncNow(); }),
+			},
+			new TabEntry(this.smartCountdown.TabTitle, this.smartCountdown.Summary, this.smartCountdown.DrawTab) {
+				Diagnostics = this.smartCountdown.DrawDiagnostics,
+				Domains = [Domains.Qol, Domains.Automation], Icon = FontAwesomeIcon.Stopwatch,
+				BindName = "smartcd", Bind = () => Config.SmartCdKey, BindRepeats = false,
 			},
 			new TabEntry(this.fcBuffs.TabTitle, this.fcBuffs.Summary, this.fcBuffs.DrawTab) {
 				Diagnostics = this.fcBuffs.DrawDiagnostics,
@@ -448,6 +458,7 @@ public sealed class Plugin: IDalamudPlugin {
 		this.fateWatch.Tick();
 		this.fateSync.Tick();
 		this.blankPartitions.Tick();
+		this.smartCountdown.Tick();
 		this.fcBuffs.Tick();
 		this.marks.Tick();
 		this.achievements.Tick();

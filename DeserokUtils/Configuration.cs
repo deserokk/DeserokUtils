@@ -152,6 +152,15 @@ public sealed class Configuration: IPluginConfiguration {
 
 	public bool IgnoreBlankPartitions { get; set; } = false;
 
+	public int SmartCdDefaultSeconds { get; set; } = 10;
+
+	public bool SmartCdDefaultsSeeded { get; set; } = false;
+
+	[JsonProperty(ObjectCreationHandling = ReplaceList)]
+	public Dictionary<string, int> SmartCdJobSeconds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+	public Input.Keybind SmartCdKey { get; set; } = new();
+
 	[JsonProperty(ObjectCreationHandling = ReplaceList)]
 	public HashSet<uint> FateSyncExcludedExpansions { get; set; } = new();
 
