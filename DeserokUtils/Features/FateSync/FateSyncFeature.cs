@@ -25,7 +25,12 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 
 	private const long FateStanceTimeoutMs = 20_000;
 
-	private const long DutyStanceTimeoutMs = 60_000;
+	private const long DutyStanceTimeoutMs = 20_000;
+
+	private const long DutySettleMs = 600;
+
+	private const long CastRetryIntervalMs = 2_500;
+	private const int MaxCastAttempts = 4;
 
 	private static readonly (uint ExVersion, string Name)[] Expansions = {
 		(0, "A Realm Reborn"),
@@ -43,7 +48,11 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 
 	private bool restoreStancePending;
 	private bool restoreFromDuty;
+	private bool waitForFateSync;
 	private long restoreStanceDeadline;
+	private long dutyReadyAt;
+	private long nextCastAttemptAt;
+	private int castAttempts;
 
 	private bool hadStanceBeforeDuty;
 	private long stanceSnapshotAt;
@@ -143,6 +152,10 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 		this.armedThisDuty = true;
 		this.restoreStancePending = true;
 		this.restoreFromDuty = true;
+		this.waitForFateSync = false;
+		this.dutyReadyAt = 0;
+		this.nextCastAttemptAt = 0;
+		this.castAttempts = 0;
 		this.restoreStanceDeadline = now + DutyStanceTimeoutMs;
 		Plugin.Diag($"FateSync: armed duty tank stance ({(always ? "always on" : "restore")})");
 	}
@@ -150,6 +163,8 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 	public void Tick() {
 		bool fateOn = Plugin.Config.FateSyncEnabled;
 		bool dutyOn = Plugin.Config.DutyRestoreStance;
+		bool alwaysStance = dutyOn && Plugin.Config.DutyAlwaysStance;
+		bool needFatePoll = fateOn || alwaysStance;
 
 		if (!fateOn && !dutyOn) {
 			this.latchedFateId = 0;
@@ -157,7 +172,7 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 			return;
 		}
 
-		if (!fateOn && !this.restoreStancePending)
+		if (!needFatePoll && !this.restoreStancePending)
 			return;
 
 		long now = Environment.TickCount64;
@@ -171,11 +186,11 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 
 		if (this.restoreStancePending && this.restoreFromDuty) {
 			this.TickRestoreDutyStance(player, now);
-			if (!fateOn)
+			if (!needFatePoll)
 				return;
 		}
 
-		if (!fateOn)
+		if (!needFatePoll)
 			return;
 
 		var info = TerritoryInfo.Instance();
@@ -215,45 +230,56 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 			&& (Plugin.Condition[ConditionFlag.InFlight] || Plugin.Condition[ConditionFlag.Diving]))
 			return;
 
-		if (Plugin.Config.FateSyncSkipInCombat && Plugin.Condition[ConditionFlag.InCombat])
+		bool needsSync = fateOn && !isSynced && fate->MaxLevel != 0 && player.Level > fate->MaxLevel;
+		if (needsSync && Plugin.Config.FateSyncSkipInCombat && Plugin.Condition[ConditionFlag.InCombat])
 			return;
 
-		if (isSynced || fate->MaxLevel == 0 || player.Level <= fate->MaxLevel) {
+		if (!needsSync) {
 			this.latchedFateId = fateId;
+			if (alwaysStance && TryGetTankStance(player.ClassJob.RowId, out _, out uint alwaysStatus, out _)
+				&& !HasStatus(player, alwaysStatus)) {
+				this.ArmFateStance(waitForSync: false, now);
+			}
 			return;
 		}
 
-		bool hadStance = Plugin.Config.FateSyncRestoreStance
-			&& TryGetTankStance(player.ClassJob.RowId, out _, out uint stanceStatus, out _)
-			&& HasStatus(player, stanceStatus);
+		bool isTank = TryGetTankStance(player.ClassJob.RowId, out _, out uint stanceStatus, out _);
+		bool wantStance = isTank && (alwaysStance || (Plugin.Config.FateSyncRestoreStance && HasStatus(player, stanceStatus)));
 
 		this.latchedFateId = fateId;
 		GameCommands.Queue("/levelsync on");
 		this.lastAction = $"synced for FATE #{fateId} (cap {fate->MaxLevel})";
-		Plugin.Diag($"FateSync: {this.lastAction}{(hadStance ? " (will restore tank stance)" : string.Empty)}");
+		Plugin.Diag($"FateSync: {this.lastAction}{(wantStance ? " (will turn on tank stance)" : string.Empty)}");
 
-		if (hadStance) {
-			this.restoreStancePending = true;
-			this.restoreFromDuty = false;
-			this.restoreStanceDeadline = now + FateStanceTimeoutMs;
-		}
+		if (wantStance)
+			this.ArmFateStance(waitForSync: true, now);
+	}
+
+	private void ArmFateStance(bool waitForSync, long now) {
+		this.restoreStancePending = true;
+		this.restoreFromDuty = false;
+		this.waitForFateSync = waitForSync;
+		this.nextCastAttemptAt = 0;
+		this.castAttempts = 0;
+		this.restoreStanceDeadline = now + FateStanceTimeoutMs;
 	}
 
 	private void TickRestoreFateStance(IPlayerCharacter player, bool isSynced, long now) {
-		if (!Plugin.Config.FateSyncRestoreStance || now > this.restoreStanceDeadline) {
+		bool allowed = Plugin.Config.FateSyncRestoreStance
+			|| (Plugin.Config.DutyRestoreStance && Plugin.Config.DutyAlwaysStance);
+		if (!allowed || now > this.restoreStanceDeadline) {
 			this.restoreStancePending = false;
 			return;
 		}
 
-		if (!isSynced)
+		if (this.waitForFateSync && !isSynced)
 			return;
 
-		this.TryCastTankStance(player, "FATE sync");
+		this.TryCastTankStance(player, this.waitForFateSync ? "FATE sync" : "FATE entry", now);
 	}
 
 	private void TickRestoreDutyStance(IPlayerCharacter player, long now) {
-		if (!Plugin.Config.DutyRestoreStance || now > this.restoreStanceDeadline
-			|| !Plugin.Condition[ConditionFlag.BoundByDuty] || Plugin.ClientState.IsPvP) {
+		if (!Plugin.Config.DutyRestoreStance || !Plugin.Condition[ConditionFlag.BoundByDuty] || Plugin.ClientState.IsPvP) {
 			this.restoreStancePending = false;
 			return;
 		}
@@ -261,14 +287,37 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 		if (Plugin.Condition[ConditionFlag.BetweenAreas]
 			|| Plugin.Condition[ConditionFlag.BetweenAreas51]
 			|| Plugin.Condition[ConditionFlag.WatchingCutscene]
-			|| Plugin.Condition[ConditionFlag.OccupiedInCutSceneEvent])
+			|| Plugin.Condition[ConditionFlag.WatchingCutscene78]
+			|| Plugin.Condition[ConditionFlag.OccupiedInCutSceneEvent]
+			|| Plugin.Condition[ConditionFlag.OccupiedInEvent]) {
+
+			this.dutyReadyAt = 0;
+			this.restoreStanceDeadline = now + DutyStanceTimeoutMs;
+			return;
+		}
+
+		if (now > this.restoreStanceDeadline) {
+			this.restoreStancePending = false;
+			return;
+		}
+
+		if (this.dutyReadyAt == 0) {
+			this.dutyReadyAt = now + DutySettleMs;
+			return;
+		}
+
+		if (now < this.dutyReadyAt)
 			return;
 
-		this.TryCastTankStance(player, "duty entry");
+		this.TryCastTankStance(player, "duty entry", now);
 	}
 
-	private void TryCastTankStance(IPlayerCharacter player, string context) {
-		if (!TryGetTankStance(player.ClassJob.RowId, out uint actionId, out uint statusId, out string stanceName)) {
+	private void TryCastTankStance(IPlayerCharacter player, string context, long now) {
+		uint jobId = player.ClassJob.RowId;
+		if (jobId == 0)
+			return;
+
+		if (!TryGetTankStance(jobId, out uint actionId, out uint statusId, out string stanceName)) {
 			this.restoreStancePending = false;
 			return;
 		}
@@ -278,11 +327,21 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 			return;
 		}
 
+		if (this.castAttempts >= MaxCastAttempts) {
+			this.restoreStancePending = false;
+			return;
+		}
+
+		if (now < this.nextCastAttemptAt)
+			return;
+
 		if (Plugin.Condition[ConditionFlag.Mounted]
 			|| Plugin.Condition[ConditionFlag.InFlight]
 			|| Plugin.Condition[ConditionFlag.Diving]
 			|| Plugin.Condition[ConditionFlag.Casting]
-			|| Plugin.Condition[ConditionFlag.BetweenAreas])
+			|| Plugin.Condition[ConditionFlag.Unconscious]
+			|| Plugin.Condition[ConditionFlag.BetweenAreas]
+			|| Plugin.Condition[ConditionFlag.BetweenAreas51])
 			return;
 
 		var am = ActionManager.Instance();
@@ -293,9 +352,11 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 			return;
 
 		if (am->UseAction(ActionType.Action, actionId)) {
-			this.restoreStancePending = false;
-			this.lastAction = $"restored {stanceName} ({context})";
-			Plugin.Diag($"FateSync: {this.lastAction}");
+
+			this.castAttempts++;
+			this.nextCastAttemptAt = now + CastRetryIntervalMs;
+			this.lastAction = $"turned on {stanceName} ({context})";
+			Plugin.Diag($"FateSync: {this.lastAction} (attempt {this.castAttempts})");
 		}
 	}
 
@@ -362,7 +423,7 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 		float avail = ImGui.GetContentRegionAvail().X;
 		var cfg = Plugin.Config;
 
-		Chrome.SectionLabel("Duty tank stance");
+		Chrome.SectionLabel("Tank stance");
 		bool dutyStance = cfg.DutyRestoreStance;
 		if (Chrome.ToggleRow("##fs_duty_stance", "Restore tank stance in duties", ref dutyStance,
 			"Turns your tank stance back on after loading into a duty if it was on before you queued in.")) {
@@ -372,8 +433,8 @@ internal sealed unsafe class FateSyncFeature: IDisposable {
 
 		if (dutyStance) {
 			bool alwaysStance = cfg.DutyAlwaysStance;
-			if (Chrome.ToggleRow("##fs_duty_always", "Always turn on when zoning into a duty", ref alwaysStance,
-				"Turns tank stance on whenever you load into a duty on a tank, even if it was off beforehand.")) {
+			if (Chrome.ToggleRow("##fs_duty_always", "Always turn on in duties and FATEs", ref alwaysStance,
+				"Turns tank stance on whenever you load into a duty or enter a FATE on a tank, even if it was off beforehand.")) {
 				cfg.DutyAlwaysStance = alwaysStance;
 				cfg.Save();
 			}
