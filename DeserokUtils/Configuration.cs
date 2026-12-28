@@ -161,6 +161,14 @@ public sealed class Configuration: IPluginConfiguration {
 
 	public Input.Keybind SmartCdKey { get; set; } = new();
 
+	public string PlopEmote { get; set; } = "/cackle motion";
+
+	public int PlopJumpDelayMs { get; set; } = 135;
+
+	public Input.Keybind PlopKey { get; set; } = new();
+
+	public Input.Keybind GlowKey { get; set; } = new();
+
 	[JsonProperty(ObjectCreationHandling = ReplaceList)]
 	public HashSet<uint> FateSyncExcludedExpansions { get; set; } = new();
 

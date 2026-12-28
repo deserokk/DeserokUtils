@@ -93,6 +93,7 @@ public sealed class Plugin: IDalamudPlugin {
 	private readonly Features.FateSync.FateSyncFeature fateSync;
 	private readonly Features.BlankPartitions.BlankPartitionsFeature blankPartitions;
 	private readonly Features.SmartCountdown.SmartCountdownFeature smartCountdown;
+	private readonly Features.EmoteTricks.EmoteTricksFeature emoteTricks;
 	private readonly FcBuffsFeature fcBuffs;
 	private readonly EphemeralMarksFeature marks;
 	private readonly Features.AchievementData.AchievementPreload achievements;
@@ -159,6 +160,8 @@ public sealed class Plugin: IDalamudPlugin {
 		this.features.Add(this.blankPartitions);
 		this.smartCountdown = new Features.SmartCountdown.SmartCountdownFeature();
 		this.features.Add(this.smartCountdown);
+		this.emoteTricks = new Features.EmoteTricks.EmoteTricksFeature();
+		this.features.Add(this.emoteTricks);
 
 		this.currencyRow = new Features.Currency.CurrencyRowFeature();
 		this.features.Add(this.currencyRow);
@@ -222,6 +225,10 @@ public sealed class Plugin: IDalamudPlugin {
 			repeats: false);
 		this.keybinds.Register("smartcd", "Smart countdown", () => Config.SmartCdKey, () => this.smartCountdown.Trigger(),
 			repeats: false);
+		this.keybinds.Register("plop", "Plop (midair play dead)", () => Config.PlopKey, () => this.emoteTricks.TriggerPlop(),
+			repeats: false);
+		this.keybinds.Register("glow", "Sheathed weapon glow", () => Config.GlowKey, () => this.emoteTricks.TriggerGlow(),
+			repeats: false);
 		this.keybinds.Register("openwindow", "Open this window", () => Config.OpenWindowKey, () => OpenWindow(),
 			repeats: false);
 
@@ -268,6 +275,10 @@ public sealed class Plugin: IDalamudPlugin {
 				Diagnostics = this.smartCountdown.DrawDiagnostics,
 				Domains = [Domains.Qol, Domains.Automation], Icon = FontAwesomeIcon.Stopwatch,
 				BindName = "smartcd", Bind = () => Config.SmartCdKey, BindRepeats = false,
+			},
+			new TabEntry(this.emoteTricks.TabTitle, this.emoteTricks.Summary, this.emoteTricks.DrawTab) {
+				Diagnostics = this.emoteTricks.DrawDiagnostics,
+				Domains = [Domains.Qol], Icon = FontAwesomeIcon.Magic,
 			},
 			new TabEntry(this.fcBuffs.TabTitle, this.fcBuffs.Summary, this.fcBuffs.DrawTab) {
 				Diagnostics = this.fcBuffs.DrawDiagnostics,
@@ -459,6 +470,7 @@ public sealed class Plugin: IDalamudPlugin {
 		this.fateSync.Tick();
 		this.blankPartitions.Tick();
 		this.smartCountdown.Tick();
+		this.emoteTricks.Tick();
 		this.fcBuffs.Tick();
 		this.marks.Tick();
 		this.achievements.Tick();
