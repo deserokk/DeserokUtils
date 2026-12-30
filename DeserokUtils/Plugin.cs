@@ -94,6 +94,7 @@ public sealed class Plugin: IDalamudPlugin {
 	private readonly Features.BlankPartitions.BlankPartitionsFeature blankPartitions;
 	private readonly Features.SmartCountdown.SmartCountdownFeature smartCountdown;
 	private readonly Features.EmoteTricks.EmoteTricksFeature emoteTricks;
+	private readonly Features.DutyFinderBar.DutyFinderBarFeature dutyFinderBar;
 	private readonly FcBuffsFeature fcBuffs;
 	private readonly EphemeralMarksFeature marks;
 	private readonly Features.AchievementData.AchievementPreload achievements;
@@ -162,6 +163,8 @@ public sealed class Plugin: IDalamudPlugin {
 		this.features.Add(this.smartCountdown);
 		this.emoteTricks = new Features.EmoteTricks.EmoteTricksFeature();
 		this.features.Add(this.emoteTricks);
+		this.dutyFinderBar = new Features.DutyFinderBar.DutyFinderBarFeature();
+		this.features.Add(this.dutyFinderBar);
 
 		this.currencyRow = new Features.Currency.CurrencyRowFeature();
 		this.features.Add(this.currencyRow);
@@ -279,6 +282,12 @@ public sealed class Plugin: IDalamudPlugin {
 			new TabEntry(this.emoteTricks.TabTitle, this.emoteTricks.Summary, this.emoteTricks.DrawTab) {
 				Diagnostics = this.emoteTricks.DrawDiagnostics,
 				Domains = [Domains.Qol], Icon = FontAwesomeIcon.Magic,
+			},
+			new TabEntry(this.dutyFinderBar.TabTitle, this.dutyFinderBar.Summary, this.dutyFinderBar.DrawTab) {
+				Diagnostics = this.dutyFinderBar.DrawDiagnostics,
+				Domains = [Domains.Qol], Icon = FontAwesomeIcon.SlidersH,
+				Get = () => Config.DutyFinderBarEnabled,
+				Set = Save(v => Config.DutyFinderBarEnabled = v),
 			},
 			new TabEntry(this.fcBuffs.TabTitle, this.fcBuffs.Summary, this.fcBuffs.DrawTab) {
 				Diagnostics = this.fcBuffs.DrawDiagnostics,
@@ -459,6 +468,7 @@ public sealed class Plugin: IDalamudPlugin {
 		this.windows.Draw();
 		SampleImGuiState();
 		this.dresserOverlay?.Draw();
+		this.dutyFinderBar.Draw();
 		this.fanfare.DrawFileDialogs();
 	}
 
