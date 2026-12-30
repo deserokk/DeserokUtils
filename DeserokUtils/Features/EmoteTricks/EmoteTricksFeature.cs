@@ -20,7 +20,7 @@ internal sealed unsafe class EmoteTricksFeature: IDisposable {
 	private const long StepGapMs = 20;
 	private const long PlopPrepWaitMs = 1_000;
 	private const int MinJumpDelayMs = 50;
-	private const int MaxJumpDelayMs = 300;
+	private const int MaxJumpDelayMs = 500;
 
 	private readonly Queue<(long AtMs, string Command)> steps = new(8);
 	private string lastAction = "nothing yet";
@@ -31,7 +31,7 @@ internal sealed unsafe class EmoteTricksFeature: IDisposable {
 	}
 
 	public void TriggerPlop(string? rawArgs = null) {
-		if (!CanRunTrick(out string reason)) {
+		if (!CanRunTrick(allowCombat: true, out string reason)) {
 			this.lastAction = $"plop skipped ({reason})";
 			Plugin.Diag($"EmoteTricks: {this.lastAction}");
 			return;
@@ -44,7 +44,7 @@ internal sealed unsafe class EmoteTricksFeature: IDisposable {
 
 		string starter = (Plugin.Config.PlopEmote ?? string.Empty).Trim();
 		if (starter.Length == 0)
-			starter = "/cackle motion";
+			starter = "/hum motion";
 		if (!starter.StartsWith('/'))
 			starter = "/" + starter;
 
@@ -65,7 +65,7 @@ internal sealed unsafe class EmoteTricksFeature: IDisposable {
 	}
 
 	public void TriggerGlow() {
-		if (!CanRunTrick(out string reason)) {
+		if (!CanRunTrick(allowCombat: false, out string reason)) {
 			this.lastAction = $"glow skipped ({reason})";
 			Plugin.Diag($"EmoteTricks: {this.lastAction}");
 			return;
@@ -90,12 +90,12 @@ internal sealed unsafe class EmoteTricksFeature: IDisposable {
 		Plugin.Diag($"EmoteTricks: {this.lastAction}");
 	}
 
-	private static bool CanRunTrick(out string reason) {
+	private static bool CanRunTrick(bool allowCombat, out string reason) {
 		if (Plugin.Objects.LocalPlayer is null) {
 			reason = "not logged in";
 			return false;
 		}
-		if (Plugin.Condition[ConditionFlag.InCombat]) {
+		if (!allowCombat && Plugin.Condition[ConditionFlag.InCombat]) {
 			reason = "in combat";
 			return false;
 		}
@@ -156,7 +156,7 @@ internal sealed unsafe class EmoteTricksFeature: IDisposable {
 			cfg.PlopJumpDelayMs = delay;
 			cfg.SaveWhenIdle();
 		}
-		ImGui.TextDisabled("If you jump before falling, raise this. If you fall without jumping, lower it.");
+		ImGui.TextDisabled("If you jump before falling (or have high ping), raise this. If you fall without jumping, lower it.");
 
 		ImGui.Spacing();
 		Chrome.Rule(ImGui.GetCursorScreenPos(), avail);
