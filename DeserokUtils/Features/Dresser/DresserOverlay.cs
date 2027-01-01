@@ -64,6 +64,16 @@ internal sealed unsafe class DresserOverlay {
 
 			using var surface = Chrome.PushSurface();
 			var packer = this.feature.Packer;
+			var btnText = packer.Running ? "Stop Packing" : "Scan Dresser";
+
+			var origin = ImGui.GetCursorScreenPos();
+			var textSize = ImGui.CalcTextSize(btnText);
+			var s = Chrome.Scale;
+			var backingSize = new Vector2(
+				textSize.X + (24f * s),
+				MathF.Max(ImGui.GetFrameHeight(), textSize.Y + (12f * s)));
+			ImGui.GetWindowDrawList().AddRectFilled(
+				origin, origin + backingSize, Neon.U(Neon.Chassis), 6f * s);
 
 			if (packer.Running) {
 				if (Chrome.NeonButton("Stop Packing##dsu_dresser_stop", Neon.Amber, primary: true))
