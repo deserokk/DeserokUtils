@@ -20,6 +20,8 @@ internal sealed unsafe class RepairAcceptFeature: IDisposable {
 
 	private const int RepairButton = 14;
 
+	private const int IncomingRequestRole = 3;
+
 	private bool acceptPending;
 
 	private string requester = string.Empty;
@@ -44,6 +46,12 @@ internal sealed unsafe class RepairAcceptFeature: IDisposable {
 
 		if (!Plugin.Config.RepairAutoAccept)
 			return;
+
+		var role = addon->AtkValues[1];
+		if (role.Type != AtkValueType.Int || role.Int != IncomingRequestRole) {
+			Plugin.Diag($"Repairs: ignoring RepairRequest with role={role.Type}:{role.Int}");
+			return;
+		}
 
 		this.requester = FindRequester(addon);
 
